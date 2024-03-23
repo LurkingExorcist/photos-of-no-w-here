@@ -6,7 +6,11 @@ import afs from "fs/promises";
 import decompress from "decompress";
 import sharp from "sharp";
 import { getAverageColor } from "fast-average-color-node";
-import { Post } from "../posts";
+import { Media, Post } from "../posts";
+import { DataService } from "../../lib";
+import { diffHex, normalizeHex } from "../image/utls";
+
+const cache = new DataService();
 
 export const dataRouter = Router();
 
@@ -57,25 +61,29 @@ dataRouter.post("/upload", (req, res) => {
     fstream.on("close", async () => {
       console.log(`Upload of '${filename}' finished`);
 
-      console.log(`Decompressing of '${filename}' started`);
+      console.log(`Decompressing of '${filename}' started...`);
 
       await decompress(filePath, DATA_PATH);
 
       console.log(`Decompressing of '${filename}' finished`);
 
-      console.log(`Deleting of '${filename}' started`);
+      console.log(`Deleting of '${filename}' started...`);
 
       fs.rmSync(filePath);
 
       console.log(`Deleting of '${filename}' finished`);
 
-      const postsPath = path.resolve("data/content/posts_1.json");
+      const postsPath = path.resolve(
+        "data/your_instagram_activity/content/posts_1.json"
+      );
 
       console.log("Posts are processing now...");
 
-      let posts: Post[] = await afs
+      const posts: Post[] = await afs
         .readFile(postsPath, { encoding: "utf8" })
         .then((module) => JSON.parse(module));
+
+      const medias: Media[] = [];
 
       for (let i = 0; i < posts.length; i++) {
         const {
@@ -83,7 +91,7 @@ dataRouter.post("/upload", (req, res) => {
         } = posts[i];
 
         let postPath = path.resolve(DATA_PATH, media.uri);
-        const match = postPath.match(/(.+)\\(.+)\.(\w+)$/);
+        const match = postPath.match(/(.+)\/(.+)\.(\w+)$/);
 
         if (!match) {
           throw new Error(`Path ${postPath} doesn't fit to match pattern`);
@@ -91,38 +99,47 @@ dataRouter.post("/upload", (req, res) => {
 
         const [_full, location, name, ext] = match;
 
-        console.log(`Processing file: ${media.uri}`);
+        if (ext === "mp4") {
+          continue;
+        }
+
+        media.uri = `${location}/${name}.webp`;
+        console.log(`Processing file: ${media.uri}...`);
 
         switch (ext) {
-          case "webp":
+          case "jpg":
+          case "jpeg":
           case "heic":
-            const newPath = `${location}/${name}.jpg`;
-            await sharp(postPath).jpeg().toFile(newPath);
+            await sharp(postPath).jpeg().toFile(media.uri);
 
             console.log(`Extension is changed for: ${media.uri}`);
 
-            media.uri = newPath;
-            postPath = path.resolve(DATA_PATH, newPath);
+            postPath = path.resolve(DATA_PATH, media.uri);
             break;
         }
 
-        if (postPath.endsWith(".jpg") || postPath.endsWith(".jpeg")) {
-          const color = await getAverageColor(postPath);
-          media.average_color = color.hex;
-        }
+        const color = await getAverageColor(postPath);
+        media.average_color = color.hex;
+
+        medias.push(media);
       }
 
-      posts = posts.filter(({ media: [media] }) => {
-        let postPath = path.resolve(DATA_PATH, media.uri);
+      console.log("Starting caching...");
 
-        return postPath.endsWith(".jpg") || postPath.endsWith(".jpeg");
-      });
 
-      console.log("Overriding old posts data");
+      console.log("Caching is complete");
+
+      console.log("Overriding old posts data...");
 
       await afs.writeFile(postsPath, JSON.stringify(posts));
 
       console.log("Overriding complete");
+
+      console.log("Updating the cache...");
+
+      cache.update();
+
+      console.log("Cache is updated");
 
       res.json({
         success: true,
