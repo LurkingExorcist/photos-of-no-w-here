@@ -8,6 +8,10 @@ permissions:
   contents: read
   packages: write
 
+# Runs of one branch go in order, otherwise a slow old build could replace a newer image.
+concurrency:
+  group: image-${{ github.ref }}
+
 jobs:
   test:
     runs-on: ubuntu-latest

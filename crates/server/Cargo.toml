@@ -9,6 +9,7 @@ axum = "0.8"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 layout = { path = "../layout", features = ["parallel"] }
+moxcms = "0.8"
 rayon = "1.10"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

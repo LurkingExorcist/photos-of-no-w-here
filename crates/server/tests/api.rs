@@ -178,3 +178,26 @@ async fn interrupted_uploads_leave_nothing_behind() {
     call(&app, "DELETE", "/api/archives", PASSWORD, vec![]).await;
     assert_eq!(count(), 0);
 }
+
+#[tokio::test]
+async fn old_pages_are_not_reused_after_a_deploy() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("web")).unwrap();
+    std::fs::write(dir.path().join("web/index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dir.path().join("web/web-1a2b.js"), "").unwrap();
+    let app = app(&dir);
+    for (path, code, cache) in [
+        ("/", StatusCode::OK, "no-cache"),
+        ("/index.html", StatusCode::OK, "no-cache"),
+        ("/web-1a2b.js", StatusCode::OK, "public, max-age=31536000, immutable"),
+        ("/web-old.js", StatusCode::NOT_FOUND, "no-store"),
+        ("/tiles/9/0/0_0.jpg", StatusCode::NOT_FOUND, "no-store"),
+    ] {
+        let response = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(
+            (response.status(), response.headers()["cache-control"].to_str().unwrap()),
+            (code, cache),
+            "{path}"
+        );
+    }
+}
