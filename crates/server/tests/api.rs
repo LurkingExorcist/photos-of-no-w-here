@@ -154,3 +154,27 @@ async fn rejects_strangers_and_bad_archives() {
         assert!(code != StatusCode::OK || !bytes.starts_with(b"SQLite"), "{path}");
     }
 }
+
+#[tokio::test]
+async fn interrupted_uploads_leave_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let incoming = dir.path().join("data/incoming");
+    std::fs::create_dir_all(&incoming).unwrap();
+    std::fs::write(incoming.join("upload.part"), b"left by a crash").unwrap();
+    let app = app(&dir);
+    let count = || std::fs::read_dir(&incoming).unwrap().count();
+    assert_eq!(count(), 0);
+
+    let chunks = [Ok(vec![0u8; 1000]), Err(std::io::Error::other("connection lost"))];
+    let request = Request::post("/api/archives")
+        .header("authorization", format!("Bearer {PASSWORD}"))
+        .body(Body::from_stream(futures_util::stream::iter(chunks)))
+        .unwrap();
+    assert!(!app.clone().oneshot(request).await.unwrap().status().is_success());
+    assert_eq!(count(), 0);
+
+    call(&app, "POST", "/api/archives", PASSWORD, vec![1]).await;
+    assert_eq!(count(), 1);
+    call(&app, "DELETE", "/api/archives", PASSWORD, vec![]).await;
+    assert_eq!(count(), 0);
+}

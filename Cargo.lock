@@ -908,6 +908,7 @@ name = "map"
 version = "0.1.0"
 dependencies = [
  "gloo-events",
+ "gloo-timers",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",

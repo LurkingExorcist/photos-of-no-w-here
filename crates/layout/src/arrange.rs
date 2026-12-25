@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use crate::assign::assign;
 use crate::blur::box_sum;
 use crate::features::LOOK;
@@ -13,8 +15,13 @@ const PASSES: usize = 6;
 const COOLING: f32 = 0.9;
 /// Above this blur radius the map is still being sorted globally, so groups are random.
 const GLOBAL_RADIUS: f32 = 12.0;
-/// How far around a new photo existing ones may be rearranged.
+/// Blur radius for fitting new photos into an existing map.
 const EXTEND_RADIUS: f32 = 3.0;
+/// Old photos may move this many cells for free, further moves cost more and more.
+const FREE_MOVE: f32 = 1.5;
+const MOVE_COST: f32 = 0.02;
+/// The blurred map is refreshed after this many new photos.
+const INSERT_BATCH: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -38,58 +45,95 @@ pub fn arrange(
     options: Options,
     progress: impl FnMut(&[usize], f32),
 ) -> Vec<usize> {
+    assert_eq!(cells.len(), photos.len(), "every photo needs exactly one cell");
     let mut rng = Rng::new(options.seed);
     let mut order: Vec<usize> = (0..photos.len()).collect();
     rng.shuffle(&mut order);
-    let side = Grid::new(cells).longest_side() as f32;
-    sort(photos, cells, order, side / 2.0, options, rng, progress)
+    let grid = Grid::new(cells);
+    let radius = grid.longest_side() as f32 / 2.0;
+    let homes = vec![None; photos.len()];
+    sort(&points(photos, options.time_weight), &grid, &mut order, radius, &homes, rng, progress);
+    order
 }
 
-/// Adds the photos missing from `order` to the new `cells` at its end, moving the photos
-/// that are already on the map as little as possible.
+/// Adds the photos missing from `order` to a map that grew by the last `cells`. Photos that are
+/// already on the map stay within a few cells of their places.
 pub fn extend(photos: &[Photo], cells: &[Cell], order: &[usize], options: Options) -> Vec<usize> {
-    let mut placed = vec![false; photos.len()];
-    for &photo in order {
-        placed[photo] = true;
+    assert_eq!(cells.len(), photos.len(), "every photo needs exactly one cell");
+    let grid = Grid::new(cells);
+    let points = points(photos, options.time_weight);
+    let mut homes = vec![None; photos.len()];
+    for (cell, &photo) in order.iter().enumerate() {
+        homes[photo] = Some(grid.position(cell));
     }
-    let mut order = order.to_vec();
-    order.extend((0..photos.len()).filter(|&photo| !placed[photo]));
-    let rng = Rng::new(options.seed);
-    sort(photos, cells, order, EXTEND_RADIUS, options, rng, |_, _| {})
+    let new: Vec<usize> = (0..photos.len()).filter(|&photo| homes[photo].is_none()).collect();
+    assert_eq!(order.len() + new.len(), photos.len(), "a photo is placed twice");
+
+    let mut placed: Vec<Option<usize>> = order.iter().copied().map(Some).collect();
+    placed.resize(cells.len(), None);
+    for batch in new.chunks(INSERT_BATCH) {
+        let targets = grid.blurred(&points, &placed, EXTEND_RADIUS as usize);
+        for &photo in batch {
+            insert(&grid, &points, &targets, &mut placed, photo);
+        }
+    }
+    let mut order: Vec<usize> = placed.into_iter().flatten().collect();
+    sort(&points, &grid, &mut order, EXTEND_RADIUS, &homes, Rng::new(options.seed), |_, _| {});
+    order
+}
+
+/// Puts a photo where it fits best and shifts the photos between that cell and the nearest empty
+/// one by a single step.
+fn insert(grid: &Grid, points: &[Point], targets: &[Point], placed: &mut [Option<usize>], photo: usize) {
+    let best = (0..placed.len()).filter(|&cell| placed[cell].is_some()).min_by(|&a, &b| {
+        distance(&points[photo], &targets[a]).total_cmp(&distance(&points[photo], &targets[b]))
+    });
+    let Some(best) = best else {
+        placed[0] = Some(photo);
+        return;
+    };
+    let mut path = grid.path_to(best, |cell| placed[cell].is_none());
+    while let (Some(empty), Some(&next)) = (path.pop(), path.last()) {
+        placed[empty] = placed[next];
+    }
+    placed[best] = Some(photo);
 }
 
 fn sort(
-    photos: &[Photo],
-    cells: &[Cell],
-    mut order: Vec<usize>,
+    points: &[Point],
+    grid: &Grid,
+    order: &mut [usize],
     mut radius: f32,
-    options: Options,
+    homes: &[Option<(i32, i32)>],
     mut rng: Rng,
     mut progress: impl FnMut(&[usize], f32),
-) -> Vec<usize> {
-    assert_eq!(cells.len(), photos.len(), "every photo needs exactly one cell");
-    assert_eq!(order.len(), photos.len(), "a photo is placed twice");
-    if photos.len() < 2 {
-        return order;
+) {
+    if order.len() < 2 {
+        return;
     }
-
-    let points = points(photos, options.time_weight);
-    let grid = Grid::new(cells);
-    let mut index: Vec<usize> = (0..cells.len()).collect();
+    let anchored = homes.iter().any(Option::is_some);
+    let mut index: Vec<usize> = (0..order.len()).collect();
     let steps = ((1.0 / radius.max(1.0)).ln() / COOLING.ln()).ceil() as usize + 1;
     for step in 0..steps {
-        let targets = grid.blurred(&points, &order, radius.max(1.0) as usize);
+        let placed: Vec<_> = order.iter().copied().map(Some).collect();
+        let targets = grid.blurred(points, &placed, radius.max(1.0) as usize);
         for pass in 0..PASSES {
             rng.shuffle(&mut index);
-            if radius <= GLOBAL_RADIUS && pass % 2 == 0 {
+            if anchored || (radius <= GLOBAL_RADIUS && pass % 2 == 0) {
                 grid.group_neighbours(&mut index, &mut rng);
             }
-            reassign(&mut order, &index, &points, &targets);
+            reassign(order, &index, |photo, cell| {
+                let moved = homes[photo].map_or(0.0, |home| {
+                    let (x, y) = grid.position(cell);
+                    let cells = ((x - home.0) as f32).hypot((y - home.1) as f32);
+                    MOVE_COST * (cells - FREE_MOVE).max(0.0).powi(2)
+                });
+                distance(&points[photo], &targets[cell]) + moved
+            });
         }
         radius *= COOLING;
-        progress(&order, (step + 1) as f32 / steps as f32);
+        progress(order, (step + 1) as f32 / steps as f32);
     }
-    order
 }
 
 fn points(photos: &[Photo], time_weight: f32) -> Vec<Point> {
@@ -107,13 +151,12 @@ fn points(photos: &[Photo], time_weight: f32) -> Vec<Point> {
         .collect()
 }
 
-fn reassign(order: &mut [usize], index: &[usize], points: &[Point], targets: &[Point]) {
+fn reassign(order: &mut [usize], index: &[usize], price: impl Fn(usize, usize) -> f32 + Sync) {
     let solve = |group: &[usize]| -> Vec<(usize, usize)> {
         let n = group.len();
         let mut cost = Vec::with_capacity(n * n);
-        for &photo_at in group {
-            let photo = &points[order[photo_at]];
-            cost.extend(group.iter().map(|&cell| distance(photo, &targets[cell])));
+        for &from in group {
+            cost.extend(group.iter().map(|&to| price(order[from], to)));
         }
         let rows = assign(&cost, n);
         rows.into_iter().enumerate().map(|(col, row)| (group[col], order[group[row]])).collect()
@@ -140,6 +183,7 @@ struct Grid {
     w: usize,
     h: usize,
     at: Vec<usize>,
+    cell_of: Vec<Option<usize>>,
 }
 
 impl Grid {
@@ -148,25 +192,68 @@ impl Grid {
         let min_y = cells.iter().map(|c| c.y).min().unwrap_or(0);
         let w = cells.iter().map(|c| c.x).max().map_or(0, |x| (x - min_x) as usize + 1);
         let h = cells.iter().map(|c| c.y).max().map_or(0, |y| (y - min_y) as usize + 1);
-        let at = cells.iter().map(|c| (c.y - min_y) as usize * w + (c.x - min_x) as usize).collect();
-        Self { w, h, at }
+        let at: Vec<usize> =
+            cells.iter().map(|c| (c.y - min_y) as usize * w + (c.x - min_x) as usize).collect();
+        let mut cell_of = vec![None; w * h];
+        for (cell, &at) in at.iter().enumerate() {
+            cell_of[at] = Some(cell);
+        }
+        Self { w, h, at, cell_of }
     }
 
     fn longest_side(&self) -> usize {
         self.w.max(self.h)
     }
 
-    /// Mean look around every cell, not counting the sea.
-    fn blurred(&self, points: &[Point], order: &[usize], r: usize) -> Vec<Point> {
+    fn position(&self, cell: usize) -> (i32, i32) {
+        ((self.at[cell] % self.w) as i32, (self.at[cell] / self.w) as i32)
+    }
+
+    /// Shortest way over land from a cell to the nearest one that is a `goal`, both included.
+    fn path_to(&self, from: usize, goal: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut came_from = vec![usize::MAX; self.at.len()];
+        came_from[from] = from;
+        let mut queue = VecDeque::from([from]);
+        while let Some(cell) = queue.pop_front() {
+            if goal(cell) {
+                let mut path = vec![cell];
+                while path[path.len() - 1] != from {
+                    path.push(came_from[path[path.len() - 1]]);
+                }
+                path.reverse();
+                return path;
+            }
+            let (x, y) = self.position(cell);
+            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)] {
+                if let Some(next) = self.cell_at(x + dx, y + dy)
+                    && came_from[next] == usize::MAX
+                {
+                    came_from[next] = cell;
+                    queue.push_back(next);
+                }
+            }
+        }
+        unreachable!("the island is connected and has an empty cell")
+    }
+
+    fn cell_at(&self, x: i32, y: i32) -> Option<usize> {
+        let inside = (0..self.w as i32).contains(&x) && (0..self.h as i32).contains(&y);
+        inside.then(|| self.cell_of[y as usize * self.w + x as usize]).flatten()
+    }
+
+    /// Mean look around every cell, not counting the sea and empty cells.
+    fn blurred(&self, points: &[Point], placed: &[Option<usize>], r: usize) -> Vec<Point> {
         let mut map = vec![[0f32; D]; self.w * self.h];
         let mut land = vec![[0f32; 1]; self.w * self.h];
-        for (&at, &photo) in self.at.iter().zip(order) {
-            map[at] = points[photo];
-            land[at] = [1.0];
+        for (&at, photo) in self.at.iter().zip(placed) {
+            if let Some(photo) = *photo {
+                map[at] = points[photo];
+                land[at] = [1.0];
+            }
         }
         let sums = box_sum(&map, self.w, self.h, r);
         let counts = box_sum(&land, self.w, self.h, r);
-        self.at.iter().map(|&at| sums[at].map(|v| v / counts[at][0])).collect()
+        self.at.iter().map(|&at| sums[at].map(|v| v / counts[at][0].max(1.0))).collect()
     }
 
     /// Reorders `index` so that consecutive groups are mostly cells from one square.

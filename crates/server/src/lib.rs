@@ -46,6 +46,8 @@ type Shared = Arc<App>;
 
 pub fn router(config: Config) -> anyhow::Result<Router> {
     Store::open(&config.data)?;
+    // Whatever an earlier run left there will never be imported.
+    import::clear(&config.data)?;
     let app = Arc::new(App {
         data: config.data.clone(),
         password: config.password,
@@ -118,6 +120,16 @@ async fn map(State(app): State<Shared>) -> Result<Json<Map>, Failure> {
     Ok(Json(tokio::task::spawn_blocking(move || Store::open(&data)?.map()).await??))
 }
 
+/// An unfinished upload. It is deleted when the connection breaks; after a successful upload the
+/// file has another name and there is nothing to delete.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn upload(State(app): State<Shared>, body: Body) -> Result<Response, Failure> {
     let Ok(_busy) = app.busy.try_lock() else { return Ok(busy()) };
     let mut left = MAX_ARCHIVES;
@@ -125,28 +137,25 @@ async fn upload(State(app): State<Shared>, body: Body) -> Result<Response, Failu
     for path in &waiting {
         left = left.saturating_sub(tokio::fs::metadata(path).await?.len());
     }
-    let part = app.data.join("incoming/upload.part");
-    let mut file = tokio::fs::File::create(&part).await?;
+    let part = Partial(app.data.join("incoming/upload.part"));
+    let mut file = tokio::fs::File::create(&part.0).await?;
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
         let Some(rest) = left.checked_sub(chunk.len() as u64) else {
-            tokio::fs::remove_file(&part).await?;
             return Ok((StatusCode::PAYLOAD_TOO_LARGE, "Архив слишком большой").into_response());
         };
         left = rest;
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
-    tokio::fs::rename(&part, app.data.join(format!("incoming/{:03}.zip", waiting.len()))).await?;
+    tokio::fs::rename(&part.0, app.data.join(format!("incoming/{:03}.zip", waiting.len()))).await?;
     Ok(StatusCode::CREATED.into_response())
 }
 
 async fn discard(State(app): State<Shared>) -> Result<Response, Failure> {
     let Ok(_busy) = app.busy.try_lock() else { return Ok(busy()) };
-    for path in import::incoming(&app.data)? {
-        tokio::fs::remove_file(path).await?;
-    }
+    import::clear(&app.data)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -8,6 +8,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     let password = env::var("ADMIN_PASSWORD").context("set ADMIN_PASSWORD")?;
     ensure!(password.len() >= 16, "ADMIN_PASSWORD must have at least 16 characters");
+    ensure!(password.bytes().all(|b| b.is_ascii_graphic()), "ADMIN_PASSWORD must be ASCII without spaces");
     let config = Config {
         data: env::var("DATA_DIR").unwrap_or_else(|_| "data".into()).into(),
         web: env::var("WEB_DIR").unwrap_or_else(|_| "crates/web/dist".into()).into(),
@@ -20,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 async fn stopped() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
@@ -27,4 +29,9 @@ async fn stopped() {
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
+}
+
+#[cfg(not(unix))]
+async fn stopped() {
+    let _ = tokio::signal::ctrl_c().await;
 }

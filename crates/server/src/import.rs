@@ -46,14 +46,20 @@ pub fn incoming(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// Deletes uploaded archives, also unfinished ones.
+pub fn clear(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir.join("incoming"))? {
+        fs::remove_file(entry?.path())?;
+    }
+    Ok(())
+}
+
 /// Imports the uploaded archives and redraws the map. The archives are deleted either way.
 pub fn run(dir: &Path, status: &Mutex<Status>) {
     let set = |value| *status.lock().unwrap() = value;
     let result = import(dir, &set);
-    for path in incoming(dir).unwrap_or_default() {
-        if let Err(error) = fs::remove_file(&path) {
-            tracing::warn!("cannot delete {}: {error}", path.display());
-        }
+    if let Err(error) = clear(dir) {
+        tracing::warn!("cannot delete archives: {error}");
     }
     set(result.unwrap_or_else(|error| {
         tracing::error!("import failed: {error:#}");
@@ -126,7 +132,8 @@ fn redraw(store: &mut Store) -> Result<usize> {
     }
     let cells = layout::island(placed.len(), ISLAND);
     let photos: Vec<_> = placed.iter().map(|p| p.photo.clone()).collect();
-    let order = if old == 0 {
+    // Mostly new photos deserve a new map: extending keeps the old ones where they are.
+    let order = if photos.len() - old > old {
         layout::arrange(&photos, &cells, Options::default(), |_, _| {})
     } else {
         layout::extend(&photos, &cells, &(0..old).collect::<Vec<_>>(), Options::default())

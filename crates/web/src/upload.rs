@@ -5,6 +5,9 @@ use yew::prelude::*;
 
 use crate::api::{self, Import};
 
+/// Failed status requests in a row, a minute at two per second.
+const MAX_LOST: u32 = 120;
+
 #[derive(Properties, PartialEq)]
 pub struct Props {
     pub on_close: Callback<()>,
@@ -114,10 +117,20 @@ async fn send(files: &[File], password: &str, stage: UseStateHandle<Stage>) -> R
         before += file.size();
     }
     api::start_import(password).await?;
+    let mut lost = 0;
     loop {
-        match api::import_status(password).await? {
-            Import::Failed { message } => return Err(message),
-            state => {
+        match api::import_status(password).await {
+            // The server keeps working without us, so a short loss of connection is not a failure.
+            Err(message) => {
+                lost += 1;
+                if lost == MAX_LOST {
+                    return Err(message);
+                }
+            }
+            Ok(Import::Failed { message }) => return Err(message),
+            Ok(Import::Idle) => return Err("Сервер перезапустился, загрузите архив ещё раз".into()),
+            Ok(state) => {
+                lost = 0;
                 let done = matches!(state, Import::Done { .. });
                 stage.set(Stage::Importing(state));
                 if done {

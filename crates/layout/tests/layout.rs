@@ -103,25 +103,27 @@ fn island_is_connected_and_grows_in_place() {
 #[test]
 fn new_photos_do_not_shuffle_the_map() {
     let all = photos(660);
-    let old = arrange(&all[..600], &island(600, 3), Options::default(), |_, _| {});
-    let cells = island(all.len(), 3);
-    let order = extend(&all, &cells, &old, Options::default());
-    assert!(is_permutation(&order) && order.len() == all.len());
+    for (old, new) in [(600, 1), (600, 60), (330, 330)] {
+        let photos = &all[..old + new];
+        let before = arrange(&photos[..old], &island(old, 3), Options::default(), |_, _| {});
+        let cells = island(photos.len(), 3);
+        let order = extend(photos, &cells, &before, Options::default());
+        assert!(is_permutation(&order) && order.len() == photos.len());
 
-    let mut was = vec![0; 600];
-    old.iter().enumerate().for_each(|(cell, &photo)| was[photo] = cell);
-    let mut moves: Vec<i32> = order
-        .iter()
-        .enumerate()
-        .filter(|&(_, &photo)| photo < 600)
-        .map(|(cell, &photo)| {
-            let (a, b) = (cells[was[photo]], cells[cell]);
-            (a.x - b.x).abs().max((a.y - b.y).abs())
-        })
-        .collect();
-    moves.sort_unstable();
-    println!("moved: median {}, p90 {}, max {}", moves[300], moves[540], moves[599]);
-    assert!(moves[300] <= 3, "median photo moved {} cells", moves[300]);
+        let mut was = vec![cells[0]; old];
+        before.iter().zip(&cells).for_each(|(&photo, &cell)| was[photo] = cell);
+        let furthest = order
+            .iter()
+            .zip(&cells)
+            .filter(|&(&photo, _)| photo < old)
+            .map(|(&photo, cell)| (was[photo].x - cell.x).abs().max((was[photo].y - cell.y).abs()))
+            .max();
+        assert!(furthest <= Some(3), "{old} + {new}: a photo moved {furthest:?} cells");
+
+        let again = arrange(photos, &cells, Options::default(), |_, _| {});
+        let (gap, best) = (colour_gap(photos, &cells, &order), colour_gap(photos, &cells, &again));
+        assert!(gap < best * 1.35, "{old} + {new}: {gap} instead of {best}");
+    }
 }
 
 #[test]
