@@ -6,6 +6,7 @@ edition.workspace = true
 
 [dependencies]
 gloo-events = "0.2"
+gloo-timers = "0.3"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

@@ -31,7 +31,7 @@ cargo test -p layout -p server -p map
 
 | Variable | Default | |
 |---|---|---|
-| `ADMIN_PASSWORD` | required | password for uploads, at least 16 characters |
+| `ADMIN_PASSWORD` | required | password for uploads, at least 16 ASCII characters without spaces |
 | `DATA_DIR` | `data` | photos, tiles and the database |
 | `WEB_DIR` | `crates/web/dist` | built interface |
 | `BIND` | `127.0.0.1:8080` | |

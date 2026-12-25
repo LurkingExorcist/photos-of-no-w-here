@@ -52,8 +52,17 @@ pub async fn album() -> Result<Album, String> {
     response.json().await.map_err(|_| "Сервер прислал непонятный ответ".into())
 }
 
+/// Browsers throw on header values outside of Latin-1, and the server only accepts ASCII passwords.
+fn authorization(password: &str) -> Result<String, String> {
+    if password.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        Ok(format!("Bearer {password}"))
+    } else {
+        Err("Неверный пароль".into())
+    }
+}
+
 async fn send(request: RequestBuilder, password: &str) -> Result<Response, String> {
-    let request = request.header("Authorization", &format!("Bearer {password}"));
+    let request = request.header("Authorization", &authorization(password)?);
     let response = request.send().await.map_err(|_| OFFLINE)?;
     if response.ok() { Ok(response) } else { Err(problem(response.status(), response.text().await.ok())) }
 }
@@ -80,7 +89,7 @@ pub async fn upload(file: &File, password: &str, progress: impl Fn(f64) + 'stati
     let failed = |_: JsValue| OFFLINE.to_owned();
     let xhr = XmlHttpRequest::new().map_err(failed)?;
     xhr.open("POST", "/api/archives").map_err(failed)?;
-    xhr.set_request_header("Authorization", &format!("Bearer {password}")).map_err(failed)?;
+    xhr.set_request_header("Authorization", &authorization(password)?).map_err(failed)?;
     let upload: EventTarget = xhr.upload().map_err(failed)?.into();
     let _progress = EventListener::new(&upload, "progress", move |event| {
         progress(event.unchecked_ref::<ProgressEvent>().loaded());

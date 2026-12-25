@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gloo_events::{EventListener, EventListenerOptions};
+use gloo_timers::callback::Timeout;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
@@ -48,8 +49,16 @@ pub struct PhotoMap {
 
 enum Tile {
     Loading,
-    Ready { texture: WebGlTexture, since: f64, used: u64 },
-    Failed,
+    Ready {
+        texture: WebGlTexture,
+        since: f64,
+        used: u64,
+    },
+    /// Requested again after `retry_at`.
+    Failed {
+        tries: u32,
+        retry_at: f64,
+    },
 }
 
 struct View {
@@ -167,9 +176,11 @@ fn listen(canvas: &HtmlCanvasElement, view: &Rc<RefCell<View>>) -> Vec<EventList
 
 impl View {
     fn press(&mut self, event: &PointerEvent) -> Option<usize> {
-        if event.button() != 0 {
+        // Ctrl+click opens the context menu on a Mac, and the release may never come.
+        if event.button() != 0 || event.ctrl_key() {
             return None;
         }
+        self.fingers.retain(|(id, _)| *id != event.pointer_id());
         let _ = self.canvas.set_pointer_capture(event.pointer_id());
         self.fingers.push((event.pointer_id(), position(event)));
         self.travelled = if self.fingers.len() == 1 { 0.0 } else { f64::INFINITY };
@@ -180,6 +191,9 @@ impl View {
 
     fn drag(&mut self, event: &PointerEvent) -> Option<usize> {
         let now = position(event);
+        if event.buttons() == 0 {
+            self.fingers.retain(|(id, _)| *id != event.pointer_id());
+        }
         let Some(i) = self.fingers.iter().position(|(id, _)| *id == event.pointer_id()) else {
             let photo = self.photo_at(now);
             (self.config.on_hover)(photo.map(|photo| Hover { photo, x: now.0, y: now.1 }));
@@ -241,7 +255,11 @@ impl View {
             "ArrowDown" => self.camera.pan(0.0, -step, &self.bounds),
             "+" | "=" => self.zoom((w / 2.0, h / 2.0), 1.4),
             "-" => self.zoom((w / 2.0, h / 2.0), 1.0 / 1.4),
-            "Enter" => return self.photo_at((w / 2.0, h / 2.0)),
+            "Enter" => {
+                // The keypress that follows would press the close button of the photo that just opened.
+                event.prevent_default();
+                return self.photo_at((w / 2.0, h / 2.0));
+            }
             _ => return None,
         }
         event.prevent_default();
@@ -309,6 +327,7 @@ impl View {
                     }
                     // Levels in between are drawn only if they happen to be loaded.
                     None if level == 0 || level == target => wanted.push(id),
+                    Some(Tile::Failed { retry_at, .. }) if now >= *retry_at => wanted.push(id),
                     _ => {}
                 }
             }
@@ -347,26 +366,49 @@ impl View {
     }
 
     fn load(&mut self, id: TileId) {
-        self.tiles.insert(id, Tile::Loading);
+        let tries = match self.tiles.insert(id, Tile::Loading) {
+            Some(Tile::Failed { tries, .. }) => tries,
+            _ => 0,
+        };
         let url = format!("{}/{}/{}_{}.jpg", self.config.tiles, id.level, id.x, id.y);
         let me = self.me.clone();
         spawn_local(async move {
             let image = fetch_image(&url).await;
             let Some(view) = me.upgrade() else { return };
             let mut view = view.borrow_mut();
-            let texture = match (&image, &view.painter) {
-                (Ok(image), Some(painter)) => painter.upload(image).ok(),
-                _ => None,
+            let Some(painter) = &view.painter else {
+                // The video card was reset; the tile will be requested again when it is back.
+                view.tiles.remove(&id);
+                return;
             };
-            if let Ok(image) = &image {
+            let texture = image.and_then(|image| {
+                let texture = painter.upload(&image);
                 image.close();
-            }
-            let since = window().performance().map_or(0.0, |p| p.now());
+                texture
+            });
+            let now = window().performance().map_or(0.0, |p| p.now());
             let used = view.frame;
-            view.tiles
-                .insert(id, texture.map_or(Tile::Failed, |texture| Tile::Ready { texture, since, used }));
+            let tile = match texture {
+                Ok(texture) => Tile::Ready { texture, since: now, used },
+                Err(_) => {
+                    let delay = 1000 * 2u32.pow(tries.min(5));
+                    view.wake_in(delay);
+                    Tile::Failed { tries: tries + 1, retry_at: now + delay as f64 }
+                }
+            };
+            view.tiles.insert(id, tile);
             view.schedule();
         });
+    }
+
+    fn wake_in(&self, ms: u32) {
+        let me = self.me.clone();
+        Timeout::new(ms + 20, move || {
+            if let Some(view) = me.upgrade() {
+                view.borrow().schedule();
+            }
+        })
+        .forget();
     }
 
     fn forget(&mut self) {

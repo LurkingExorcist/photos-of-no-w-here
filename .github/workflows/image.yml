@@ -21,7 +21,15 @@ jobs:
       - run: cargo clippy --locked -p web -p map --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked -p server -p layout -p map
 
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.97 --profile minimal
+      - run: cargo +1.97 test --locked -p server
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +51,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-    needs: [test, build]
+    needs: build
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
