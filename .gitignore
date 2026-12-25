@@ -6,3 +6,4 @@ frontend_old/
 
 target/
 /data/
+/crates/web/dist/
