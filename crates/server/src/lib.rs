@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 use tower_http::compression::CompressionLayer;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use import::Status;
@@ -59,30 +59,32 @@ pub fn router(config: Config) -> anyhow::Result<Router> {
         .route("/archives", post(upload).delete(discard))
         .route("/import", post(start_import).get(import_status))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_password));
-    let forever = || {
-        SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, |response: &Response<_>| {
-            let value = if response.status().is_success() {
-                "public, max-age=31536000, immutable"
-            } else {
-                "no-store"
-            };
-            Some(HeaderValue::from_static(value))
-        })
-    };
     let files = |name: &str| ServeDir::new(config.data.join(name)).append_index_html_on_directories(false);
-    let pictures = Router::new()
+    let files = Router::new()
         .nest_service("/photos", files("photos"))
         .nest_service("/tiles", files("tiles"))
-        .layer(forever());
-    let page = ServeDir::new(&config.web).fallback(ServeFile::new(config.web.join("index.html")));
+        .fallback_service(ServeDir::new(&config.web))
+        .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, cache_policy));
     Ok(Router::new()
         .route("/api/map", get(map))
         .route("/health", get(|| async { "ok" }))
         .nest("/api", owner)
         .layer(CompressionLayer::new())
-        .merge(pictures)
-        .fallback_service(page)
+        .merge(files)
         .with_state(app))
+}
+
+/// Every file gets a new name when it changes, except for the page that refers to them.
+fn cache_policy(response: &Response) -> Option<HeaderValue> {
+    let is_page =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+    let value = match response.status() {
+        StatusCode::NOT_MODIFIED => return None,
+        status if !status.is_success() => "no-store",
+        _ if is_page => "no-cache",
+        _ => "public, max-age=31536000, immutable",
+    };
+    Some(HeaderValue::from_static(value))
 }
 
 struct Failure(anyhow::Error);
