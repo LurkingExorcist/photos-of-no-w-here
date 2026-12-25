@@ -1,5 +1,5 @@
-node_modules/
+/target/
+/data/
+/crates/web/dist/
 .env
 .vscode
-
-frontend_old/

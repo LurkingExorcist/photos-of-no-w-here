@@ -2,108 +2,38 @@
 
 > "What we see exists only in relation to what we don't see."
 
-A minimalist photo management platform where meaning emerges from absence.
+A map of my photographs. Every photo from an Instagram archive gets one place on an island, next to photos with similar colours, composition and dates. You can wander around it like on a map and open any photo.
 
-## Vessel & Void
+## How it works
 
-Photos of no-w-here organizes visual memories through the interplay of color and space. Images exist in relation to one another, their significance arising not from inherent properties but from interconnection.
+1. The owner uploads an Instagram export (JSON, one or several ZIP files).
+2. The server re-encodes the photos without EXIF, describes how each one looks and arranges them with linear assignment sorting: blur the map, move photos to the cells that look most like them, repeat with a smaller blur.
+3. The arranged map is cut into tiles on three zoom levels, and the browser draws only the visible ones with WebGL2.
 
-The platform processes Instagram data archives, analyzes photos based on their colors, and places them in an infinite grid where meaning emerges from the spaces between.
+New photos extend the coast of the island. The old ones stay close to where they were.
 
-## Architecture
-
-A monorepo structure housing two complementary components:
-
-- `frontend/`: A React application rendering an infinite photo grid with intuitive navigation
-- `backend/`: A NestJS service processing Instagram archives and performing color analysis
-
-## Prerequisites
-
-- Node.js ≥ v18
-- Docker & Docker Compose
-- npm or yarn
-
-## Getting Started
-
-### Using Scripts
-
-```bash
-# Development environment
-./scripts/start-dev.sh
-
-# Production environment
-./scripts/start-prod.sh
-```
-
-### Manual Setup
-
-```bash
-# Clone the repository
-git clone https://github.com/yourusername/photos-of-no-w-here.git
-cd photos-of-no-w-here
-
-# Install dependencies
-npm install
-
-# Start development servers
-npm run dev
-```
+| Crate | What it does |
+|---|---|
+| `layout` | the shape of the island and the arrangement of photos |
+| `server` | Axum API, archive import, tiles, SQLite |
+| `map` | the map itself: WebGL2, panning, zooming |
+| `web` | the interface around the map, Yew |
 
 ## Development
 
-### Available Commands
+Needs Rust 1.97, the `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev) 0.21.
 
-- `npm run dev` — Start development
-- `npm run build` — Build for production
-- `npm run start` — Run in production
-- `npm run lint` — Analyze code
-- `npm run lint:fix` — Fix code issues
-- `npm run format` — Format codebase
-
-### Containerization
-
-Docker configurations:
-
-- `docker-compose.yml` — Production environment
-- `docker-compose.dev.yml` — Development environment
-
-## API Documentation
-
-After starting the containers, documentation is available at:
-```
-http://localhost:3333/api
+```bash
+ADMIN_PASSWORD=local-test-password cargo run --release -p server   # http://127.0.0.1:8080
+cd crates/web && trunk serve --port 8000                           # http://127.0.0.1:8000, proxies the API
+cargo test -p layout -p server -p map
 ```
 
-## Core Concepts
+| Variable | Default | |
+|---|---|---|
+| `ADMIN_PASSWORD` | required | password for uploads, at least 16 ASCII characters without spaces |
+| `DATA_DIR` | `data` | photos, tiles and the database |
+| `WEB_DIR` | `crates/web/dist` | built interface |
+| `BIND` | `127.0.0.1:8080` | |
 
-- **Archive Processing**: Transform your Instagram data into insight
-- **Color Analysis**: Reveal photos' fundamental qualities through color
-- **Infinite Navigation**: Explore without boundaries
-- **Relational Placement**: Photos positioned through their relationships
-- **Dynamic Presence**: Images appear when needed, fade when not
-
-## Technology
-
-- **Frontend**: 
-  - React + TypeScript
-  - TailwindCSS
-  - chroma-js
-
-- **Backend**: 
-  - NestJS + TypeScript
-  - RESTful API design
-  - Swagger documentation
-
-- **Development**:
-  - TypeScript
-  - ESLint
-  - Prettier
-  - Docker
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/your-feature`)
-3. Commit your changes (`git commit -m 'feat: your feature description'`)
-4. Push to the branch (`git push origin feature/your-feature`)
-5. Open a Pull Request
+A push to `master` builds the image and deploys it to photos-of-no-w-here.lurking-exorcist.dev.

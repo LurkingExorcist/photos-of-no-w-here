@@ -1,0 +1,21 @@
+[package]
+name = "map"
+description = "Pannable, zoomable photo map drawn with WebGL2; knows nothing about the UI around it"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gloo-events = "0.2"
+gloo-timers = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+    "AddEventListenerOptions", "Blob", "CssStyleDeclaration", "DomRect", "DomTokenList", "Element", "Event",
+    "EventTarget", "HtmlCanvasElement", "ImageBitmap", "KeyboardEvent", "MediaQueryList", "MouseEvent",
+    "Performance", "PointerEvent", "Response", "WebGl2RenderingContext", "WebGlBuffer", "WebGlProgram", "WebGlShader",
+    "WebGlTexture", "WebGlUniformLocation", "WebGlVertexArrayObject", "WheelEvent", "Window",
+]
