@@ -19,10 +19,7 @@ pub fn island(n: usize, seed: u64) -> Vec<Cell> {
     let distance = |cell: &Cell| {
         let (x, y) = (cell.x as f64, cell.y as f64 * 1.25);
         let angle = y.atan2(x);
-        let reach: f64 = waves
-            .iter()
-            .map(|(f, phase, amp)| amp * (f * angle + phase).sin())
-            .sum();
+        let reach: f64 = waves.iter().map(|(f, phase, amp)| amp * (f * angle + phase).sin()).sum();
         x.hypot(y) / (1.0 + reach)
     };
 

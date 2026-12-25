@@ -11,18 +11,11 @@ pub type Look = [f32; LOOK];
 /// Describes a square RGBA image. `side` must be a multiple of 4.
 pub fn describe(rgba: &[u8], side: usize) -> Look {
     assert_eq!(rgba.len(), side * side * 4, "expected a square RGBA image");
-    assert!(
-        side > 0 && side.is_multiple_of(TILES),
-        "side must be a multiple of {TILES}"
-    );
+    assert!(side > 0 && side.is_multiple_of(TILES), "side must be a multiple of {TILES}");
 
     let linear: [f32; 256] = std::array::from_fn(|i| {
         let c = i as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     });
     let mut tiles = [[0f64; 3]; TILES * TILES];
     for (i, px) in rgba.chunks_exact(4).enumerate() {

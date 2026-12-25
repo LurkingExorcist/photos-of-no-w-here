@@ -5,3 +5,4 @@ node_modules/
 frontend_old/
 
 target/
+/data/

@@ -25,10 +25,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            time_weight: 0.4,
-            seed: 1,
-        }
+        Self { time_weight: 0.4, seed: 1 }
     }
 }
 
@@ -70,11 +67,7 @@ fn sort(
     mut rng: Rng,
     mut progress: impl FnMut(&[usize], f32),
 ) -> Vec<usize> {
-    assert_eq!(
-        cells.len(),
-        photos.len(),
-        "every photo needs exactly one cell"
-    );
+    assert_eq!(cells.len(), photos.len(), "every photo needs exactly one cell");
     assert_eq!(order.len(), photos.len(), "a photo is placed twice");
     if photos.len() < 2 {
         return order;
@@ -123,10 +116,7 @@ fn reassign(order: &mut [usize], index: &[usize], points: &[Point], targets: &[P
             cost.extend(group.iter().map(|&cell| distance(photo, &targets[cell])));
         }
         let rows = assign(&cost, n);
-        rows.into_iter()
-            .enumerate()
-            .map(|(col, row)| (group[col], order[group[row]]))
-            .collect()
+        rows.into_iter().enumerate().map(|(col, row)| (group[col], order[group[row]])).collect()
     };
 
     #[cfg(feature = "parallel")]
@@ -156,20 +146,9 @@ impl Grid {
     fn new(cells: &[Cell]) -> Self {
         let min_x = cells.iter().map(|c| c.x).min().unwrap_or(0);
         let min_y = cells.iter().map(|c| c.y).min().unwrap_or(0);
-        let w = cells
-            .iter()
-            .map(|c| c.x)
-            .max()
-            .map_or(0, |x| (x - min_x) as usize + 1);
-        let h = cells
-            .iter()
-            .map(|c| c.y)
-            .max()
-            .map_or(0, |y| (y - min_y) as usize + 1);
-        let at = cells
-            .iter()
-            .map(|c| (c.y - min_y) as usize * w + (c.x - min_x) as usize)
-            .collect();
+        let w = cells.iter().map(|c| c.x).max().map_or(0, |x| (x - min_x) as usize + 1);
+        let h = cells.iter().map(|c| c.y).max().map_or(0, |y| (y - min_y) as usize + 1);
+        let at = cells.iter().map(|c| (c.y - min_y) as usize * w + (c.x - min_x) as usize).collect();
         Self { w, h, at }
     }
 
@@ -187,10 +166,7 @@ impl Grid {
         }
         let sums = box_sum(&map, self.w, self.h, r);
         let counts = box_sum(&land, self.w, self.h, r);
-        self.at
-            .iter()
-            .map(|&at| sums[at].map(|v| v / counts[at][0]))
-            .collect()
+        self.at.iter().map(|&at| sums[at].map(|v| v / counts[at][0])).collect()
     }
 
     /// Reorders `index` so that consecutive groups are mostly cells from one square.
