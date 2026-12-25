@@ -9,6 +9,8 @@ use crate::api::Album;
 pub struct Props {
     pub album: Rc<Album>,
     pub index: usize,
+    /// Which layout the arrow keys walk on.
+    pub layout: usize,
     pub on_move: Callback<usize>,
     pub on_close: Callback<()>,
 }
@@ -26,7 +28,8 @@ pub fn PhotoView(props: &Props) -> Html {
     let Some(photo) = props.album.photos.get(props.index) else { return html! {} };
 
     let onkeydown = {
-        let (album, on_move, (x, y)) = (props.album.clone(), props.on_move.clone(), (photo.x, photo.y));
+        let (cells, on_move) = (props.album.layouts[props.layout].cells.clone(), props.on_move.clone());
+        let (x, y) = cells[props.index];
         move |event: KeyboardEvent| {
             let (dx, dy) = match event.key().as_str() {
                 "ArrowLeft" => (-1, 0),
@@ -36,7 +39,7 @@ pub fn PhotoView(props: &Props) -> Html {
                 _ => return,
             };
             event.prevent_default();
-            if let Some(next) = album.photos.iter().position(|p| (p.x, p.y) == (x + dx, y + dy)) {
+            if let Some(next) = cells.iter().position(|&cell| cell == (x + dx, y + dy)) {
                 on_move.emit(next);
             }
         }

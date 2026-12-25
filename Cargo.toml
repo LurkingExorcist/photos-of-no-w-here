@@ -9,3 +9,7 @@ edition = "2024"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Images are unbearably slow to process without this.
+[profile.dev.package."*"]
+opt-level = 3

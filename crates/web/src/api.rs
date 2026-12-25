@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gloo_events::EventListener;
 use gloo_net::http::{Request, RequestBuilder, Response};
 use js_sys::{Date, Object, Promise, Reflect};
+use map::Layout;
 use serde::Deserialize;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -11,17 +12,24 @@ use web_sys::{EventTarget, File, ProgressEvent, XmlHttpRequest};
 
 const OFFLINE: &str = "Нет связи с сервером";
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
+struct RawAlbum {
+    version: i64,
+    cells: Vec<(i32, i32)>,
+    photos: Vec<Photo>,
+    layouts: Vec<Vec<usize>>,
+}
+
+#[derive(PartialEq)]
 pub struct Album {
-    pub version: i64,
     pub photos: Vec<Photo>,
+    /// From colour only to time first.
+    pub layouts: Vec<Layout>,
 }
 
 #[derive(Deserialize, PartialEq)]
 pub struct Photo {
     pub id: i64,
-    pub x: i32,
-    pub y: i32,
     pub taken_at: i64,
     pub title: String,
 }
@@ -42,14 +50,22 @@ impl Photo {
 pub enum Import {
     Idle,
     Reading { done: usize, total: usize },
-    Drawing,
+    Drawing { done: usize, total: usize },
     Done { added: usize, skipped: usize, total: usize },
     Failed { message: String },
 }
 
 pub async fn album() -> Result<Album, String> {
     let response = Request::get("/api/map").send().await.map_err(|_| OFFLINE)?;
-    response.json().await.map_err(|_| "Сервер прислал непонятный ответ".into())
+    let raw: RawAlbum = response.json().await.map_err(|_| "Сервер прислал непонятный ответ")?;
+    let layouts = raw.layouts.iter().enumerate().map(|(i, order)| {
+        let mut cells = vec![(0, 0); raw.photos.len()];
+        for (&photo, &cell) in order.iter().zip(&raw.cells) {
+            cells[photo] = cell;
+        }
+        Layout { cells: Rc::new(cells), tiles: format!("/tiles/{}/{i}", raw.version) }
+    });
+    Ok(Album { layouts: layouts.collect(), photos: raw.photos })
 }
 
 /// Browsers throw on header values outside of Latin-1, and the server only accepts ASCII passwords.

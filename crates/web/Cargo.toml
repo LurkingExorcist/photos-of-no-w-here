@@ -17,6 +17,6 @@ yew = { version = "0.23", features = ["csr"] }
 [dependencies.web-sys]
 version = "0.3"
 features = [
-    "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent",
+    "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location",
     "ProgressEvent", "SubmitEvent", "Window", "XmlHttpRequest", "XmlHttpRequestUpload",
 ]

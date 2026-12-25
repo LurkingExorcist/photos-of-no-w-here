@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 use tower_http::compression::CompressionLayer;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use import::Status;
@@ -55,6 +55,14 @@ pub fn router(config: Config) -> anyhow::Result<Router> {
         busy: Default::default(),
         wrong_password: Default::default(),
     });
+    if import::is_outdated(&config.data)? {
+        let app = app.clone();
+        let busy = app.busy.clone().try_lock_owned()?;
+        tokio::task::spawn_blocking(move || {
+            let _busy = busy;
+            import::refresh(&app.data, &app.status);
+        });
+    }
     let owner = Router::new()
         .route("/archives", post(upload).delete(discard))
         .route("/import", post(start_import).get(import_status))
@@ -63,6 +71,7 @@ pub fn router(config: Config) -> anyhow::Result<Router> {
     let files = Router::new()
         .nest_service("/photos", files("photos"))
         .nest_service("/tiles", files("tiles"))
+        .route_service("/upload", ServeFile::new(config.web.join("index.html")))
         .fallback_service(ServeDir::new(&config.web))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, cache_policy));
     Ok(Router::new()
@@ -119,7 +128,9 @@ async fn require_password(State(app): State<Shared>, request: Request, next: Nex
 
 async fn map(State(app): State<Shared>) -> Result<Json<Map>, Failure> {
     let data = app.data.clone();
-    Ok(Json(tokio::task::spawn_blocking(move || Store::open(&data)?.map()).await??))
+    let cells = |n| import::cells(n).iter().map(|cell| (cell.x, cell.y)).collect();
+    let map = tokio::task::spawn_blocking(move || Store::open(&data)?.map(import::LAYOUTS.len(), cells));
+    Ok(Json(map.await??))
 }
 
 /// An unfinished upload. It is deleted when the connection breaks; after a successful upload the

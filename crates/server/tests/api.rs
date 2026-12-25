@@ -69,7 +69,7 @@ async fn import(app: &Router, archives: Vec<Vec<u8>>) -> Value {
         assert_eq!(call(app, "POST", "/api/archives", PASSWORD, archive).await.0, StatusCode::CREATED);
     }
     assert_eq!(call(app, "POST", "/api/import", PASSWORD, vec![]).await.0, StatusCode::ACCEPTED);
-    for _ in 0..200 {
+    for _ in 0..600 {
         let status: Value =
             serde_json::from_slice(&call(app, "GET", "/api/import", PASSWORD, vec![]).await.1).unwrap();
         if status["state"] == "done" || status["state"] == "failed" {
@@ -95,16 +95,26 @@ async fn imports_split_archive_and_publishes_map() {
 
     let map = map(&app).await;
     let list = map["photos"].as_array().unwrap();
-    let places: std::collections::HashSet<_> =
-        list.iter().map(|p| (p["x"].as_i64(), p["y"].as_i64())).collect();
-    assert_eq!((list.len(), places.len()), (12, 12));
+    let cells = map["cells"].as_array().unwrap();
+    assert_eq!((list.len(), cells.len()), (12, 12));
     assert_eq!(list[0]["title"], "З");
+    let layouts = map["layouts"].as_array().unwrap();
+    assert_eq!(layouts.len(), 5);
+    for layout in layouts {
+        let mut order: Vec<u64> = layout.as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect();
+        order.sort_unstable();
+        assert_eq!(order, (0..12).collect::<Vec<_>>());
+    }
 
     let photo = &list[0];
-    let (x, y) = (photo["x"].as_i64().unwrap(), photo["y"].as_i64().unwrap());
-    for (level, side) in [(0, 32), (1, 8), (2, 2)] {
-        let path =
-            format!("/tiles/{}/{level}/{}_{}.jpg", map["version"], x.div_euclid(side), y.div_euclid(side));
+    let (x, y) = (cells[0][0].as_i64().unwrap(), cells[0][1].as_i64().unwrap());
+    for (layout, level, side) in [(0, 0, 32), (2, 1, 8), (4, 2, 2)] {
+        let path = format!(
+            "/tiles/{}/{layout}/{level}/{}_{}.jpg",
+            map["version"],
+            x.div_euclid(side),
+            y.div_euclid(side)
+        );
         let (code, bytes) = call(&app, "GET", &path, "", vec![]).await;
         assert_eq!(code, StatusCode::OK, "{path}");
         assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1024);
@@ -133,7 +143,7 @@ async fn second_import_only_adds_new_photos() {
 async fn rejects_strangers_and_bad_archives() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(&dir);
-    assert_eq!(map(&app).await, json!({"version": 0, "photos": []}));
+    assert_eq!(map(&app).await, json!({"version": 0, "cells": [], "photos": [], "layouts": []}));
     for (method, path) in [
         ("POST", "/api/archives"),
         ("DELETE", "/api/archives"),
@@ -189,6 +199,7 @@ async fn old_pages_are_not_reused_after_a_deploy() {
     for (path, code, cache) in [
         ("/", StatusCode::OK, "no-cache"),
         ("/index.html", StatusCode::OK, "no-cache"),
+        ("/upload", StatusCode::OK, "no-cache"),
         ("/web-1a2b.js", StatusCode::OK, "public, max-age=31536000, immutable"),
         ("/web-old.js", StatusCode::NOT_FOUND, "no-store"),
         ("/tiles/9/0/0_0.jpg", StatusCode::NOT_FOUND, "no-store"),
@@ -200,4 +211,34 @@ async fn old_pages_are_not_reused_after_a_deploy() {
             "{path}"
         );
     }
+}
+
+/// The first release had one layout, stored in the table of photos.
+#[tokio::test]
+async fn old_database_gets_all_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    import(&app(&dir), vec![zip(&[vec![posts(0..10)], photos(0..10)].concat())]).await;
+    let db = rusqlite::Connection::open(dir.path().join("data/photos.db")).unwrap();
+    let middle = "SELECT group_concat(photo) FROM (SELECT photo FROM places WHERE layout = 2 ORDER BY cell)";
+    let before: String = db.query_row(middle, [], |r| r.get(0)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE photos ADD COLUMN cell INTEGER;
+        ALTER TABLE photos ADD COLUMN x INTEGER;
+        ALTER TABLE photos ADD COLUMN y INTEGER;
+        UPDATE photos SET x = 0, y = 0, cell = (SELECT cell FROM places WHERE photo = id AND layout = 2);
+        DROP TABLE places;
+        PRAGMA user_version = 0;",
+    )
+    .unwrap();
+
+    let app = app(&dir);
+    for _ in 0..600 {
+        if map(&app).await["version"] == 2 {
+            let after: String = db.query_row(middle, [], |r| r.get(0)).unwrap();
+            assert_eq!(after, before);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the map was not redrawn");
 }

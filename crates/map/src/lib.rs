@@ -15,7 +15,7 @@ use web_sys::{
 };
 
 use camera::{Bounds, Camera};
-use draw::{Painter, SIDES, TileId};
+use draw::{Painter, SIDES, Shape, TileId};
 
 /// Real pixels per photo above which the next zoom level is used.
 const SWITCH: [f64; 2] = [44.0, 180.0];
@@ -23,6 +23,8 @@ const SWITCH: [f64; 2] = [44.0, 180.0];
 const MAX_TILES: usize = 60;
 const MAX_LOADING: usize = 8;
 const FADE: f64 = 180.0;
+/// How long photos fly to their places in another layout.
+const FLIGHT: f64 = 1100.0;
 /// Moving further than this many pixels is a drag, not a click.
 const CLICK: f64 = 6.0;
 
@@ -32,11 +34,16 @@ pub struct Hover {
     pub y: f64,
 }
 
-pub struct Config {
+#[derive(Clone, PartialEq)]
+pub struct Layout {
     /// Cell of every photo; callbacks get indexes into this list.
-    pub cells: Vec<(i32, i32)>,
+    pub cells: Rc<Vec<(i32, i32)>>,
     /// Tiles are loaded from `{tiles}/{level}/{x}_{y}.jpg`.
     pub tiles: String,
+}
+
+pub struct Config {
+    pub layout: Layout,
     pub on_open: Box<dyn Fn(usize)>,
     pub on_hover: Box<dyn Fn(Option<Hover>)>,
 }
@@ -61,17 +68,62 @@ enum Tile {
     },
 }
 
+/// A layout with everything loaded for it.
+struct Layer {
+    layout: Layout,
+    at: HashMap<(i32, i32), usize>,
+    shape: Option<Shape>,
+    tiles: HashMap<TileId, Tile>,
+}
+
+impl Layer {
+    fn new(layout: Layout, painter: Option<&Painter>) -> Self {
+        let at = layout.cells.iter().enumerate().map(|(photo, &cell)| (cell, photo)).collect();
+        let shape = painter.and_then(|painter| painter.shape(&layout.cells, &layout.cells).ok());
+        Self { layout, at, shape, tiles: HashMap::new() }
+    }
+
+    /// Whether the least detailed level is complete, so that the layer has no holes.
+    fn is_ready(&self) -> bool {
+        let ready = |id| matches!(self.tiles.get(&id), Some(Tile::Ready { .. }));
+        self.shape.as_ref().is_some_and(|shape| shape.tiles(0).all(ready))
+    }
+
+    fn needs(&self, id: TileId, now: f64) -> bool {
+        match self.tiles.get(&id) {
+            None => true,
+            Some(Tile::Failed { retry_at, .. }) => now >= *retry_at,
+            _ => false,
+        }
+    }
+
+    fn delete(self, painter: Option<&Painter>) {
+        let Some(painter) = painter else { return };
+        for tile in self.tiles.values() {
+            if let Tile::Ready { texture, .. } = tile {
+                painter.delete(texture);
+            }
+        }
+        if let Some(shape) = &self.shape {
+            painter.delete_shape(shape);
+        }
+    }
+}
+
 struct View {
     me: Weak<RefCell<View>>,
     canvas: HtmlCanvasElement,
     painter: Option<Painter>,
     config: Rc<Config>,
-    at: HashMap<(i32, i32), usize>,
+    layer: Layer,
+    /// The layer that photos are flying to, and when they took off.
+    next: Option<(Layer, f64)>,
+    /// Chosen during a flight, starts after landing.
+    queued: Option<Layout>,
     bounds: Bounds,
     camera: Camera,
     /// False while the whole map is shown, so it keeps fitting after a resize.
     moved: bool,
-    tiles: HashMap<TileId, Tile>,
     frame: u64,
     scheduled: Rc<Cell<bool>>,
     fingers: Vec<(i32, (f64, f64))>,
@@ -84,8 +136,8 @@ struct View {
 
 impl PhotoMap {
     pub fn new(canvas: HtmlCanvasElement, config: Config) -> Result<Self, JsValue> {
-        let painter = Painter::new(&canvas, &config.cells)?;
-        let bounds = Bounds::of(&config.cells);
+        let painter = Painter::new(&canvas)?;
+        let bounds = Bounds::of(&config.layout.cells);
         let calm = window()
             .match_media("(prefers-reduced-motion: reduce)")
             .ok()
@@ -96,12 +148,13 @@ impl PhotoMap {
                 me: me.clone(),
                 camera: Camera::fit(&bounds, screen(&canvas)),
                 canvas: canvas.clone(),
+                layer: Layer::new(config.layout.clone(), Some(&painter)),
+                next: None,
+                queued: None,
                 painter: Some(painter),
-                at: config.cells.iter().enumerate().map(|(i, &cell)| (cell, i)).collect(),
                 config: Rc::new(config),
                 bounds,
                 moved: false,
-                tiles: HashMap::new(),
                 frame: 0,
                 scheduled: Rc::default(),
                 fingers: Vec::new(),
@@ -115,6 +168,16 @@ impl PhotoMap {
         view.borrow().schedule();
         let listeners = listen(&canvas, &view);
         Ok(Self { view, _listeners: listeners })
+    }
+
+    /// Sends the photos to their places in another layout of the same island.
+    pub fn show(&self, layout: Layout) {
+        let mut view = self.view.borrow_mut();
+        if view.next.is_some() {
+            view.queued = Some(layout);
+        } else {
+            view.take_off(layout);
+        }
     }
 
     pub fn show_all(&self) {
@@ -163,11 +226,18 @@ fn listen(canvas: &HtmlCanvasElement, view: &Rc<RefCell<View>>) -> Vec<EventList
         on("webglcontextlost", |v, e| {
             e.prevent_default();
             v.painter = None;
-            v.tiles.clear();
+            for layer in std::iter::once(&mut v.layer).chain(v.next.as_mut().map(|(next, _)| next)) {
+                layer.shape = None;
+                layer.tiles.clear();
+            }
             None
         }),
         on("webglcontextrestored", |v, _| {
-            v.painter = Painter::new(&v.canvas, &v.config.cells).ok();
+            v.painter = Painter::new(&v.canvas).ok();
+            // A flight is not worth restoring, its photos are already in their places.
+            let next = v.next.take().map(|(next, _)| next.layout);
+            let layout = v.queued.take().or(next).unwrap_or_else(|| v.layer.layout.clone());
+            v.layer = Layer::new(layout, v.painter.as_ref());
             v.schedule();
             None
         }),
@@ -277,7 +347,8 @@ impl View {
 
     fn photo_at(&self, at: (f64, f64)) -> Option<usize> {
         let (x, y) = self.camera.to_map(at, screen(&self.canvas));
-        self.at.get(&(x.floor() as i32, y.floor() as i32)).copied()
+        let layer = self.next.as_ref().map_or(&self.layer, |(next, _)| next);
+        layer.at.get(&(x.floor() as i32, y.floor() as i32)).copied()
     }
 
     fn schedule(&self) {
@@ -309,6 +380,7 @@ impl View {
         if !self.moved {
             self.camera = Camera::fit(&self.bounds, size);
         }
+        self.land(now);
         let Some(painter) = &self.painter else { return };
 
         self.frame += 1;
@@ -316,24 +388,40 @@ impl View {
         let target = SWITCH.iter().filter(|&&limit| density > limit).count();
         painter.begin(&self.camera, size, pixels);
         let mut wanted = Vec::new();
-        for level in 0..=target {
-            for id in visible(&self.camera, size, level).filter(|id| painter.has(*id)) {
-                match self.tiles.get_mut(&id) {
-                    Some(Tile::Ready { texture, since, used }) => {
+        if let Some((next, start)) = &self.next {
+            let progress = if self.calm { 1.0 } else { ((now - start) / FLIGHT).clamp(0.0, 1.0) };
+            again |= progress < 1.0;
+            let eased = progress * progress * (3.0 - 2.0 * progress);
+            if let Some(shape) = &self.layer.shape {
+                // Photos come from everywhere, so all of them are drawn, but without details.
+                for id in shape.tiles(0) {
+                    if let Some(Tile::Ready { texture, .. }) = self.layer.tiles.get(&id) {
+                        painter.tile(shape, id, texture, 1.0, eased as f32);
+                    }
+                }
+            }
+            if let Some(shape) = &next.shape {
+                wanted.extend(shape.tiles(0).filter(|id| next.needs(*id, now)));
+            }
+        } else if let Some(shape) = &self.layer.shape {
+            for level in 0..=target {
+                for id in visible(&self.camera, size, level).filter(|id| shape.has(*id)) {
+                    if let Some(Tile::Ready { texture, since, used }) = self.layer.tiles.get_mut(&id) {
                         *used = self.frame;
                         let opacity = if self.calm { 1.0 } else { ((now - *since) / FADE).clamp(0.0, 1.0) };
                         again |= opacity < 1.0;
-                        painter.tile(id, texture, opacity as f32);
+                        painter.tile(shape, id, texture, opacity as f32, 0.0);
+                    } else if level == target && level > 0 && self.layer.needs(id, now) {
+                        // Levels in between are drawn only if they happen to be loaded.
+                        wanted.push(id);
                     }
-                    // Levels in between are drawn only if they happen to be loaded.
-                    None if level == 0 || level == target => wanted.push(id),
-                    Some(Tile::Failed { retry_at, .. }) if now >= *retry_at => wanted.push(id),
-                    _ => {}
                 }
             }
+            // The least detailed level is needed as a whole for flights.
+            wanted.extend(shape.tiles(0).filter(|id| self.layer.needs(*id, now)));
         }
-        let free =
-            MAX_LOADING.saturating_sub(self.tiles.values().filter(|t| matches!(t, Tile::Loading)).count());
+        let loading = |layer: &Layer| layer.tiles.values().filter(|t| matches!(t, Tile::Loading)).count();
+        let busy = loading(&self.layer) + self.next.as_ref().map_or(0, |(next, _)| loading(next));
         let from_centre = |id: &TileId| {
             let middle = |tile: i32| (tile as f64 + 0.5) * SIDES[id.level] as f64;
             (
@@ -342,12 +430,42 @@ impl View {
             )
         };
         wanted.sort_by_key(from_centre);
-        for id in wanted.into_iter().take(free) {
+        for id in wanted.into_iter().take(MAX_LOADING.saturating_sub(busy)) {
             self.load(id);
         }
         self.forget();
         if again {
             self.schedule();
+        }
+    }
+
+    fn take_off(&mut self, layout: Layout) {
+        if layout == self.layer.layout {
+            return;
+        }
+        if let Some(painter) = &self.painter {
+            if let Some(shape) = self.layer.shape.take() {
+                painter.delete_shape(&shape);
+            }
+            self.layer.shape = painter.shape(&self.layer.layout.cells, &layout.cells).ok();
+        }
+        let now = window().performance().map_or(0.0, |p| p.now());
+        self.next = Some((Layer::new(layout, self.painter.as_ref()), now));
+        (self.config.on_hover)(None);
+        self.schedule();
+    }
+
+    /// Replaces the old layer when all photos have arrived and the new one can be drawn.
+    fn land(&mut self, now: f64) {
+        let arrived = self
+            .next
+            .as_ref()
+            .is_some_and(|(next, start)| (self.calm || now - start >= FLIGHT) && next.is_ready());
+        if let Some((next, _)) = self.next.take_if(|_| arrived) {
+            std::mem::replace(&mut self.layer, next).delete(self.painter.as_ref());
+            if let Some(layout) = self.queued.take() {
+                self.take_off(layout);
+            }
         }
     }
 
@@ -365,20 +483,32 @@ impl View {
         true
     }
 
+    /// The layer that tiles are being loaded for.
+    fn loading_layer(&mut self) -> &mut Layer {
+        match &mut self.next {
+            Some((next, _)) => next,
+            None => &mut self.layer,
+        }
+    }
+
     fn load(&mut self, id: TileId) {
-        let tries = match self.tiles.insert(id, Tile::Loading) {
+        let layer = self.loading_layer();
+        let tries = match layer.tiles.insert(id, Tile::Loading) {
             Some(Tile::Failed { tries, .. }) => tries,
             _ => 0,
         };
-        let url = format!("{}/{}/{}_{}.jpg", self.config.tiles, id.level, id.x, id.y);
+        let tiles = layer.layout.tiles.clone();
         let me = self.me.clone();
         spawn_local(async move {
-            let image = fetch_image(&url).await;
+            let image = fetch_image(&format!("{tiles}/{}/{}_{}.jpg", id.level, id.x, id.y)).await;
             let Some(view) = me.upgrade() else { return };
-            let mut view = view.borrow_mut();
+            let view = &mut *view.borrow_mut();
+            let mut layers = std::iter::once(&mut view.layer).chain(view.next.as_mut().map(|(next, _)| next));
+            // The layout may have been left while the tile was on its way.
+            let Some(layer) = layers.find(|layer| layer.layout.tiles == tiles) else { return };
             let Some(painter) = &view.painter else {
                 // The video card was reset; the tile will be requested again when it is back.
-                view.tiles.remove(&id);
+                layer.tiles.remove(&id);
                 return;
             };
             let texture = image.and_then(|image| {
@@ -387,16 +517,21 @@ impl View {
                 texture
             });
             let now = window().performance().map_or(0.0, |p| p.now());
-            let used = view.frame;
+            let mut retry = None;
             let tile = match texture {
-                Ok(texture) => Tile::Ready { texture, since: now, used },
+                Ok(texture) => Tile::Ready { texture, since: now, used: view.frame },
                 Err(_) => {
                     let delay = 1000 * 2u32.pow(tries.min(5));
-                    view.wake_in(delay);
+                    retry = Some(delay);
                     Tile::Failed { tries: tries + 1, retry_at: now + delay as f64 }
                 }
             };
-            view.tiles.insert(id, tile);
+            if let Some(Tile::Ready { texture, .. }) = layer.tiles.insert(id, tile) {
+                painter.delete(&texture);
+            }
+            if let Some(delay) = retry {
+                view.wake_in(delay);
+            }
             view.schedule();
         });
     }
@@ -413,6 +548,7 @@ impl View {
 
     fn forget(&mut self) {
         let mut old: Vec<(u64, TileId)> = self
+            .layer
             .tiles
             .iter()
             .filter_map(|(id, tile)| match tile {
@@ -425,7 +561,8 @@ impl View {
             if *used == self.frame {
                 break;
             }
-            if let (Some(Tile::Ready { texture, .. }), Some(painter)) = (self.tiles.remove(id), &self.painter)
+            if let (Some(Tile::Ready { texture, .. }), Some(painter)) =
+                (self.layer.tiles.remove(id), &self.painter)
             {
                 painter.delete(&texture);
             }

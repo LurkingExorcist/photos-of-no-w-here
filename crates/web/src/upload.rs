@@ -1,5 +1,6 @@
+use gloo_events::{EventListener, EventListenerOptions};
 use gloo_timers::future::TimeoutFuture;
-use web_sys::{File, HtmlDialogElement, HtmlInputElement, SubmitEvent};
+use web_sys::{File, HtmlInputElement, SubmitEvent};
 use yew::platform::spawn_local;
 use yew::prelude::*;
 
@@ -7,12 +8,6 @@ use crate::api::{self, Import};
 
 /// Failed status requests in a row, a minute at two per second.
 const MAX_LOST: u32 = 120;
-
-#[derive(Properties, PartialEq)]
-pub struct Props {
-    pub on_close: Callback<()>,
-    pub on_done: Callback<()>,
-}
 
 #[derive(Clone, PartialEq)]
 enum Stage {
@@ -23,21 +18,24 @@ enum Stage {
 }
 
 #[component]
-pub fn Upload(props: &Props) -> Html {
-    let (dialog, password, files) = (use_node_ref(), use_node_ref(), use_node_ref());
+pub fn Upload() -> Html {
+    let (password, files) = (use_node_ref(), use_node_ref());
     let stage = use_state(|| Stage::Form);
-    use_effect_with((), {
-        let dialog = dialog.clone();
-        move |()| {
-            let _ = dialog.cast::<HtmlDialogElement>().expect("dialog is rendered").show_modal();
-        }
-    });
-
     let finished = matches!(*stage, Stage::Importing(Import::Done { .. }));
     let working = matches!(*stage, Stage::Sending { .. } | Stage::Importing(_)) && !finished;
+
+    // Leaving would break the upload; the import goes on without the page.
+    use_effect_with(matches!(*stage, Stage::Sending { .. }), |&sending| {
+        let options = EventListenerOptions::enable_prevent_default();
+        let window = web_sys::window().expect("runs in a browser window");
+        let guard = sending.then(|| {
+            EventListener::new_with_options(&window, "beforeunload", options, |event| event.prevent_default())
+        });
+        move || drop(guard)
+    });
+
     let onsubmit = {
-        let (password, files, stage, on_done) =
-            (password.clone(), files.clone(), stage.clone(), props.on_done.clone());
+        let (password, files, stage) = (password.clone(), files.clone(), stage.clone());
         move |event: SubmitEvent| {
             event.prevent_default();
             let input = |node: &NodeRef| node.cast::<HtmlInputElement>().expect("input is rendered");
@@ -45,37 +43,28 @@ pub fn Upload(props: &Props) -> Html {
             let list = input(&files).files();
             let files: Vec<File> =
                 list.iter().flat_map(|list| (0..list.length()).filter_map(|i| list.get(i))).collect();
-            let (stage, on_done) = (stage.clone(), on_done.clone());
+            let stage = stage.clone();
             spawn_local(async move {
-                match send(&files, &password, stage.clone()).await {
-                    Ok(()) => on_done.emit(()),
-                    Err(message) => stage.set(Stage::Failed(message)),
+                if let Err(message) = send(&files, &password, stage.clone()).await {
+                    stage.set(Stage::Failed(message));
                 }
             });
         }
     };
-    // Escape must not hide an upload that is still going.
-    let oncancel = move |event: Event| {
-        if working {
-            event.prevent_default();
-        }
-    };
-    let onclose = props.on_close.reform(|_: Event| ());
-    let close = props.on_close.reform(|_: MouseEvent| ());
     html! {
-        <dialog ref={dialog} class="upload" aria-labelledby="upload-title" {oncancel} {onclose}>
+        <main class="upload">
             <form {onsubmit}>
-                <h2 id="upload-title">{ "Загрузить архив Instagram" }</h2>
+                <h1>{ "Загрузить архив Instagram" }</h1>
                 <p>{ "Экспорт в формате JSON, все части .zip сразу. Новые фотографии добавятся к карте, старые останутся рядом со своими местами." }</p>
                 <label>{ "Файлы архива" }<input ref={files} type="file" accept=".zip" multiple=true required=true disabled={working || finished} /></label>
                 <label>{ "Пароль" }<input ref={password} type="password" autocomplete="current-password" required=true disabled={working || finished} /></label>
                 { status(&stage) }
                 <div class="row">
-                    <button type="button" onclick={close} disabled={working}>{ "Закрыть" }</button>
+                    <a href="/">{ "К карте" }</a>
                     if !finished { <button disabled={working}>{ "Загрузить" }</button> }
                 </div>
             </form>
-        </dialog>
+        </main>
     }
 }
 
@@ -95,7 +84,12 @@ fn status(stage: &Stage) -> Html {
                 if *skipped > 0 { format!(", не открылось: {skipped}") } else { String::new() };
             (format!("Готово. Добавлено: {added}{skipped}, всего на карте: {total}"), None)
         }
-        Stage::Importing(_) => ("Раскладываю карту…".into(), Some(1.0)),
+        Stage::Importing(Import::Drawing { done, total }) => (
+            format!("Раскладываю карту: {} из {total}", done + 1),
+            Some(*done as f64 / (*total).max(1) as f64),
+        ),
+        // `send` turns these into an error.
+        Stage::Importing(Import::Idle | Import::Failed { .. }) => (String::new(), None),
     };
     html! {
         <div class="status" role="status">

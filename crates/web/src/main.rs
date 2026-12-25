@@ -5,7 +5,7 @@ mod upload;
 use std::rc::Rc;
 
 use map::{Config, Hover, PhotoMap};
-use web_sys::HtmlCanvasElement;
+use web_sys::{HtmlCanvasElement, HtmlInputElement};
 use yew::platform::spawn_local;
 use yew::prelude::*;
 
@@ -17,26 +17,33 @@ fn main() {
     yew::Renderer::<App>::new().render();
 }
 
+/// The page is chosen once: links between pages load them anew.
 #[component]
 fn App() -> Html {
+    let path = web_sys::window().and_then(|window| window.location().pathname().ok()).unwrap_or_default();
+    if path.trim_end_matches('/') == "/upload" {
+        html! { <Upload /> }
+    } else {
+        html! { <MapPage /> }
+    }
+}
+
+/// The balance of colour and time that the map opens with.
+const DEFAULT_LAYOUT: usize = 2;
+
+#[component]
+fn MapPage() -> Html {
     let album = use_state(|| None::<Result<Rc<Album>, String>>);
     let opened = use_state(|| None::<usize>);
     let hovered = use_state(|| None::<Hover>);
-    let uploading = use_state(|| false);
+    let layout = use_state(|| DEFAULT_LAYOUT);
     let error = use_state(|| None::<String>);
     let canvas = use_node_ref();
     let live = use_mut_ref(|| None::<PhotoMap>);
 
-    let refresh = {
-        let album = album.clone();
-        use_callback((), move |(), ()| {
-            let album = album.clone();
-            spawn_local(async move { album.set(Some(api::album().await.map(Rc::new))) });
-        })
-    };
     use_effect_with((), {
-        let refresh = refresh.clone();
-        move |()| refresh.emit(())
+        let album = album.clone();
+        move |()| spawn_local(async move { album.set(Some(api::album().await.map(Rc::new))) })
     });
 
     let ready = album.as_ref().and_then(|a| a.as_ref().ok()).cloned();
@@ -47,8 +54,7 @@ fn App() -> Html {
             *live.borrow_mut() = None;
             if let Some(album) = album.as_ref().filter(|album| !album.photos.is_empty()) {
                 let config = Config {
-                    cells: album.photos.iter().map(|p| (p.x, p.y)).collect(),
-                    tiles: format!("/tiles/{}", album.version),
+                    layout: album.layouts[DEFAULT_LAYOUT].clone(),
                     on_open: Box::new(move |photo| opened.set(Some(photo))),
                     on_hover: Box::new(move |hover| hovered.set(hover)),
                 };
@@ -62,6 +68,16 @@ fn App() -> Html {
         }
     });
 
+    let choose_layout = {
+        let (live, ready, layout) = (live.clone(), ready.clone(), layout.clone());
+        Callback::from(move |event: InputEvent| {
+            let chosen = event.target_unchecked_into::<HtmlInputElement>().value_as_number() as usize;
+            if let (Some(map), Some(album)) = (live.borrow().as_ref(), &ready) {
+                map.show(album.layouts[chosen].clone());
+            }
+            layout.set(chosen);
+        })
+    };
     let show_all = move |_| {
         if let Some(map) = live.borrow().as_ref() {
             map.show_all();
@@ -70,7 +86,7 @@ fn App() -> Html {
     let note = match (&*error, &*album) {
         (Some(error), _) | (_, Some(Err(error))) => error.clone(),
         (_, None) => "Загружаю карту…".into(),
-        (_, Some(Ok(album))) if album.photos.is_empty() => "Карта пока пустая".into(),
+        (_, Some(Ok(album))) if album.photos.is_empty() => "Карта пока пустая или обновляется".into(),
         _ => String::new(),
     };
     let hint = ready.as_ref().zip(hovered.as_ref()).and_then(|(album, hover)| {
@@ -79,19 +95,15 @@ fn App() -> Html {
         let date = album.photos.get(hover.photo)?.date();
         Some(html! { <div class={classes!("hint", right_side.then_some("left"))} {style}>{ date }</div> })
     });
+    let last_layout = ready.as_ref().map_or(0, |album| album.layouts.len().saturating_sub(1));
     let view = ready.zip(*opened).map(|(album, index)| {
         let on_move = {
             let opened = opened.clone();
             Callback::from(move |index| opened.set(Some(index)))
         };
         let on_close = Callback::from(move |()| opened.set(None));
-        html! { <PhotoView {album} {index} {on_move} {on_close} /> }
+        html! { <PhotoView {album} {index} layout={*layout} {on_move} {on_close} /> }
     });
-    let toggle_upload = |open: bool| {
-        let uploading = uploading.clone();
-        Callback::from(move |()| uploading.set(open))
-    };
-
     // Yew matches siblings from the end: anything optional next to the canvas would recreate it.
     html! {
         <>
@@ -99,14 +111,17 @@ fn App() -> Html {
             <div>
                 <div class="note" role="status">{ note }</div>
                 { hint }
-                <div class="corner">
-                    <button onclick={show_all}>{ "Вся карта" }</button>
-                    <button onclick={toggle_upload(true).reform(|_: MouseEvent| ())}>{ "Загрузить архив" }</button>
-                </div>
-                { view }
-                if *uploading {
-                    <Upload on_close={toggle_upload(false)} on_done={refresh} />
+                if last_layout > 0 {
+                    <div class="bar">
+                        <label for="balance">{ "Цвет" }</label>
+                        <input id="balance" type="range" min="0" max={last_layout.to_string()} step="1"
+                            value={layout.to_string()} oninput={choose_layout}
+                            aria-label="Что важнее для соседства: цвет или время" />
+                        <label for="balance">{ "Время" }</label>
+                        <button onclick={show_all}>{ "Вся карта" }</button>
+                    </div>
                 }
+                { view }
             </div>
         </>
     }

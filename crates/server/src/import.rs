@@ -15,6 +15,9 @@ use crate::store::Store;
 use crate::{archive, pictures};
 
 const ISLAND: u64 = 3;
+/// How much time matters in each layout that visitors can choose, from colour only to time first.
+pub const LAYOUTS: [f32; 5] = [0.0, 0.2, 0.4, 0.7, 1.0];
+pub const DEFAULT_LAYOUT: usize = 2;
 /// Pixels per photo and photos per tile side on each zoom level; a tile is always 1024 pixels wide.
 const LEVELS: [(u32, i32); 3] = [(32, 32), (128, 8), (512, 2)];
 
@@ -27,7 +30,10 @@ pub enum Status {
         done: usize,
         total: usize,
     },
-    Drawing,
+    Drawing {
+        done: usize,
+        total: usize,
+    },
     Done {
         added: usize,
         skipped: usize,
@@ -52,6 +58,33 @@ pub fn clear(dir: &Path) -> Result<()> {
         fs::remove_file(entry?.path())?;
     }
     Ok(())
+}
+
+pub fn cells(photos: usize) -> Vec<Cell> {
+    layout::island(photos, ISLAND)
+}
+
+/// Whether some photos are missing from the map, for example after an update of the server.
+pub fn is_outdated(dir: &Path) -> Result<bool> {
+    let store = Store::open(dir)?;
+    let photos = store.photos()?.len();
+    for layout in 0..LAYOUTS.len() {
+        if store.layout(layout)?.len() != photos {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn refresh(dir: &Path, status: &Mutex<Status>) {
+    let set = |value| *status.lock().unwrap() = value;
+    match Store::open(dir).and_then(|mut store| redraw(&mut store, &set)) {
+        Ok(_) => set(Status::Idle),
+        Err(error) => {
+            tracing::error!("cannot redraw the map: {error:#}");
+            set(Status::Failed { message: error.to_string() });
+        }
+    }
 }
 
 /// Imports the uploaded archives and redraws the map. The archives are deleted either way.
@@ -119,36 +152,46 @@ fn import(dir: &Path, set: &(dyn Fn(Status) + Sync)) -> Result<Status> {
         }
     }
 
-    set(Status::Drawing);
-    let total = redraw(&mut store)?;
+    let total = redraw(&mut store, set)?;
     Ok(Status::Done { added, skipped, total })
 }
 
-fn redraw(store: &mut Store) -> Result<usize> {
-    let placed = store.placed()?;
-    let old = placed.iter().take_while(|p| p.cell.is_some()).count();
-    if old == placed.len() {
-        return Ok(old);
+fn redraw(store: &mut Store, set: &(dyn Fn(Status) + Sync)) -> Result<usize> {
+    let stored = store.photos()?;
+    let index: HashMap<i64, usize> = stored.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let photos: Vec<_> = stored.iter().map(|s| s.photo.clone()).collect();
+    let old: Vec<Vec<usize>> = (0..LAYOUTS.len())
+        .map(|layout| Ok(store.layout(layout)?.iter().map(|id| index[id]).collect()))
+        .collect::<Result<_>>()?;
+    if old.iter().all(|order| order.len() == photos.len()) {
+        return Ok(photos.len());
     }
-    let cells = layout::island(placed.len(), ISLAND);
-    let photos: Vec<_> = placed.iter().map(|p| p.photo.clone()).collect();
-    // Mostly new photos deserve a new map: extending keeps the old ones where they are.
-    let order = if photos.len() - old > old {
-        layout::arrange(&photos, &cells, Options::default(), |_, _| {})
-    } else {
-        layout::extend(&photos, &cells, &(0..old).collect::<Vec<_>>(), Options::default())
-    };
-    let ids: Vec<i64> = order.iter().map(|&i| placed[i].id).collect();
 
+    let cells = cells(photos.len());
     let current = store.version()?;
     let version = current + 1;
     let tiles = store.tiles_dir(version);
     let _ = fs::remove_dir_all(&tiles);
-    draw_tiles(store, &tiles, &cells, &ids)?;
-    store.publish(version, &cells, &ids)?;
+    let mut layouts = Vec::new();
+    for (i, (order, time_weight)) in old.into_iter().zip(LAYOUTS).enumerate() {
+        set(Status::Drawing { done: i, total: LAYOUTS.len() });
+        let options = Options { time_weight, ..Options::default() };
+        let order = if order.len() == photos.len() {
+            order
+        } else if photos.len() - order.len() > order.len() {
+            // Mostly new photos deserve a new map: extending keeps the old ones where they are.
+            layout::arrange(&photos, &cells, options, |_, _| {})
+        } else {
+            layout::extend(&photos, &cells, &order, options)
+        };
+        let ids: Vec<i64> = order.iter().map(|&photo| stored[photo].id).collect();
+        draw_tiles(store, &tiles.join(i.to_string()), &cells, &ids)?;
+        layouts.push(ids);
+    }
+    store.publish(version, &layouts)?;
     // The previous version stays for people who have the map open.
     let _ = fs::remove_dir_all(store.tiles_dir(current - 1));
-    Ok(ids.len())
+    Ok(photos.len())
 }
 
 fn draw_tiles(store: &Store, dir: &Path, cells: &[Cell], ids: &[i64]) -> Result<()> {

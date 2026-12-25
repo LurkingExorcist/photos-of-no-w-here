@@ -13,14 +13,14 @@ use crate::camera::Camera;
 pub const SIDES: [i32; 3] = [32, 8, 2];
 
 const VERTEX: &str = "#version 300 es
-in vec2 cell;
+in vec4 cells; // where the photo lies in the tile and where it is flying to
 uniform vec2 center, scale, origin;
-uniform float side;
+uniform float side, flight;
 out vec2 uv;
 void main() {
-    vec2 corner = cell + vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    uv = (corner - origin) / side;
-    gl_Position = vec4((corner - center) * scale, 0.0, 1.0);
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    uv = (cells.xy + corner - origin) / side;
+    gl_Position = vec4((mix(cells.xy, cells.zw, flight) + corner - center) * scale, 0.0, 1.0);
 }";
 
 const FRAGMENT: &str = "#version 300 es
@@ -43,6 +43,7 @@ struct Uniforms {
     scale: Option<WebGlUniformLocation>,
     origin: Option<WebGlUniformLocation>,
     side: Option<WebGlUniformLocation>,
+    flight: Option<WebGlUniformLocation>,
     opacity: Option<WebGlUniformLocation>,
 }
 
@@ -50,13 +51,27 @@ pub struct Painter {
     gl: Gl,
     program: WebGlProgram,
     uniforms: Uniforms,
-    cells: WebGlBuffer,
+}
+
+/// Cells of one layout on the video card, grouped by tiles.
+pub struct Shape {
+    buffer: WebGlBuffer,
     /// Which cells in the buffer belong to a tile: first and count.
     ranges: HashMap<TileId, (i32, i32)>,
 }
 
+impl Shape {
+    pub fn has(&self, id: TileId) -> bool {
+        self.ranges.contains_key(&id)
+    }
+
+    pub fn tiles(&self, level: usize) -> impl Iterator<Item = TileId> + '_ {
+        self.ranges.keys().copied().filter(move |id| id.level == level)
+    }
+}
+
 impl Painter {
-    pub fn new(canvas: &HtmlCanvasElement, cells: &[(i32, i32)]) -> Result<Self, JsValue> {
+    pub fn new(canvas: &HtmlCanvasElement) -> Result<Self, JsValue> {
         let gl: Gl = canvas.get_context("webgl2")?.ok_or("Браузер не поддерживает WebGL2")?.unchecked_into();
         let program = gl.create_program().ok_or("WebGL недоступен")?;
         for (kind, source) in [(Gl::VERTEX_SHADER, VERTEX), (Gl::FRAGMENT_SHADER, FRAGMENT)] {
@@ -70,17 +85,38 @@ impl Painter {
             return Err(gl.get_program_info_log(&program).unwrap_or_default().into());
         }
 
+        let find = |name| gl.get_uniform_location(&program, name);
+        let uniforms = Uniforms {
+            center: find("center"),
+            scale: find("scale"),
+            origin: find("origin"),
+            side: find("side"),
+            flight: find("flight"),
+            opacity: find("opacity"),
+        };
+        Ok(Self { gl, program, uniforms })
+    }
+
+    /// `cells` and `targets` are places of the same photos now and after a flight.
+    pub fn shape(&self, cells: &[(i32, i32)], targets: &[(i32, i32)]) -> Result<Shape, JsValue> {
         let mut ranges = HashMap::new();
-        let mut data = Vec::with_capacity(cells.len() * 2 * SIDES.len());
+        let mut data = Vec::with_capacity(cells.len() * 4 * SIDES.len());
         for (level, side) in SIDES.into_iter().enumerate() {
-            let tile = |&(x, y): &(i32, i32)| TileId { level, x: x.div_euclid(side), y: y.div_euclid(side) };
-            let mut sorted = cells.to_vec();
-            sorted.sort_by_key(|cell| (tile(cell).y, tile(cell).x));
-            for group in sorted.chunk_by(|a, b| tile(a) == tile(b)) {
-                ranges.insert(tile(&group[0]), ((data.len() / 2) as i32, group.len() as i32));
-                data.extend(group.iter().flat_map(|&(x, y)| [x as f32, y as f32]));
+            let tile = |photo: usize| {
+                let (x, y) = cells[photo];
+                TileId { level, x: x.div_euclid(side), y: y.div_euclid(side) }
+            };
+            let mut sorted: Vec<usize> = (0..cells.len()).collect();
+            sorted.sort_by_key(|&photo| (tile(photo).y, tile(photo).x));
+            for group in sorted.chunk_by(|&a, &b| tile(a) == tile(b)) {
+                ranges.insert(tile(group[0]), ((data.len() / 4) as i32, group.len() as i32));
+                for &photo in group {
+                    let (from, to) = (cells[photo], targets[photo]);
+                    data.extend([from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32]);
+                }
             }
         }
+        let gl = &self.gl;
         let buffer = gl.create_buffer().ok_or("WebGL недоступен")?;
         gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&buffer));
         gl.buffer_data_with_array_buffer_view(
@@ -88,20 +124,11 @@ impl Painter {
             &Float32Array::from(&data[..]),
             Gl::STATIC_DRAW,
         );
-
-        let find = |name| gl.get_uniform_location(&program, name);
-        let uniforms = Uniforms {
-            center: find("center"),
-            scale: find("scale"),
-            origin: find("origin"),
-            side: find("side"),
-            opacity: find("opacity"),
-        };
-        Ok(Self { gl, program, uniforms, cells: buffer, ranges })
+        Ok(Shape { buffer, ranges })
     }
 
-    pub fn has(&self, id: TileId) -> bool {
-        self.ranges.contains_key(&id)
+    pub fn delete_shape(&self, shape: &Shape) {
+        self.gl.delete_buffer(Some(&shape.buffer));
     }
 
     pub fn upload(&self, image: &ImageBitmap) -> Result<WebGlTexture, JsValue> {
@@ -139,7 +166,6 @@ impl Painter {
         gl.enable(Gl::BLEND);
         gl.blend_func(Gl::ONE, Gl::ONE_MINUS_SRC_ALPHA);
         gl.use_program(Some(&self.program));
-        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.cells));
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_divisor(0, 1);
         gl.uniform2f(self.uniforms.center.as_ref(), camera.x as f32, camera.y as f32);
@@ -147,11 +173,14 @@ impl Painter {
         gl.uniform2f(self.uniforms.scale.as_ref(), scale(screen.0), -scale(screen.1));
     }
 
-    pub fn tile(&self, id: TileId, texture: &WebGlTexture, opacity: f32) {
-        let Some(&(first, count)) = self.ranges.get(&id) else { return };
+    /// `flight` is the finished share of the way to the target cells.
+    pub fn tile(&self, shape: &Shape, id: TileId, texture: &WebGlTexture, opacity: f32, flight: f32) {
+        let Some(&(first, count)) = shape.ranges.get(&id) else { return };
         let (gl, side) = (&self.gl, SIDES[id.level]);
         gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
-        gl.vertex_attrib_pointer_with_i32(0, 2, Gl::FLOAT, false, 0, first * 8);
+        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&shape.buffer));
+        gl.vertex_attrib_pointer_with_i32(0, 4, Gl::FLOAT, false, 0, first * 16);
+        gl.uniform1f(self.uniforms.flight.as_ref(), flight);
         gl.uniform2f(self.uniforms.origin.as_ref(), (id.x * side) as f32, (id.y * side) as f32);
         gl.uniform1f(self.uniforms.side.as_ref(), side as f32);
         gl.uniform1f(self.uniforms.opacity.as_ref(), opacity);

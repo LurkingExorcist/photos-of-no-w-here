@@ -6,9 +6,10 @@ A map of my photographs. Every photo from an Instagram archive gets one place on
 
 ## How it works
 
-1. The owner uploads an Instagram export (JSON, one or several ZIP files).
+1. The owner uploads an Instagram export (JSON, one or several ZIP files) on the `/upload` page.
 2. The server re-encodes the photos without EXIF, describes how each one looks and arranges them with linear assignment sorting: blur the map, move photos to the cells that look most like them, repeat with a smaller blur.
-3. The arranged map is cut into tiles on three zoom levels, and the browser draws only the visible ones with WebGL2.
+3. This is done for five balances of colour and time, and visitors switch between them with a slider.
+4. Every map is cut into tiles on three zoom levels, and the browser draws only the visible ones with WebGL2.
 
 New photos extend the coast of the island. The old ones stay close to where they were.
 
