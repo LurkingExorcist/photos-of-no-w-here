@@ -1,0 +1,11 @@
+[package]
+name = "layout"
+description = "Arranges photos on a 2D grid so that neighbours match by colour, composition and time"
+version.workspace = true
+edition.workspace = true
+
+[features]
+parallel = ["dep:rayon"]
+
+[dependencies]
+rayon = { version = "1.10", optional = true }
