@@ -36,4 +36,4 @@ cargo test -p layout -p server -p map
 | `WEB_DIR` | `crates/web/dist` | built interface |
 | `BIND` | `127.0.0.1:8080` | |
 
-A push to `master` builds the image and deploys it to photos.lurking-exorcist.dev.
+A push to `master` builds the image and deploys it to photos-of-no-w-here.lurking-exorcist.dev.
