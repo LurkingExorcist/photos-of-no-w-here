@@ -81,11 +81,7 @@ mod tests {
                 let mut sorted = rows.clone();
                 sorted.sort_unstable();
                 assert_eq!(sorted, (0..n).collect::<Vec<_>>());
-                let total: f32 = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(col, row)| cost[row * n + col])
-                    .sum();
+                let total: f32 = rows.iter().enumerate().map(|(col, row)| cost[row * n + col]).sum();
                 assert!((total - cheapest(&cost, n, 0, &mut vec![false; n])).abs() < 1e-4);
             }
         }
