@@ -18,7 +18,7 @@ pub fn describe(rgba: &[u8], side: usize) -> Look {
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     });
     let mut tiles = [[0f64; 3]; TILES * TILES];
-    for (i, px) in rgba.chunks_exact(4).enumerate() {
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % side, i / side);
         let lab = oklab([px[0], px[1], px[2]].map(|c| linear[c as usize]));
         let tile = &mut tiles[y * TILES / side * TILES + x * TILES / side];
@@ -36,7 +36,7 @@ pub fn describe(rgba: &[u8], side: usize) -> Look {
         }
     }
     let mean = [look[0], look[1], look[2]];
-    for (out, tile) in look[3..].chunks_exact_mut(3).zip(&tiles) {
+    for (out, tile) in look[3..].as_chunks_mut::<3>().0.iter_mut().zip(&tiles) {
         for k in 0..3 {
             out[k] = (tile[k] as f32 - mean[k]) * COMPOSITION;
         }

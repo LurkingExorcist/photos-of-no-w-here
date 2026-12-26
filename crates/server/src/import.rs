@@ -76,28 +76,28 @@ pub fn is_outdated(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-pub fn refresh(dir: &Path, status: &Mutex<Status>) {
+pub fn refresh(dir: &Path, status: &Mutex<Status>) -> Status {
     let set = |value| *status.lock().unwrap() = value;
     match Store::open(dir).and_then(|mut store| redraw(&mut store, &set)) {
-        Ok(_) => set(Status::Idle),
+        Ok(_) => Status::Idle,
         Err(error) => {
             tracing::error!("cannot redraw the map: {error:#}");
-            set(Status::Failed { message: error.to_string() });
+            Status::Failed { message: error.to_string() }
         }
     }
 }
 
 /// Imports the uploaded archives and redraws the map. The archives are deleted either way.
-pub fn run(dir: &Path, status: &Mutex<Status>) {
+pub fn run(dir: &Path, status: &Mutex<Status>) -> Status {
     let set = |value| *status.lock().unwrap() = value;
     let result = import(dir, &set);
     if let Err(error) = clear(dir) {
         tracing::warn!("cannot delete archives: {error}");
     }
-    set(result.unwrap_or_else(|error| {
+    result.unwrap_or_else(|error| {
         tracing::error!("import failed: {error:#}");
         Status::Failed { message: error.to_string() }
-    }));
+    })
 }
 
 fn import(dir: &Path, set: &(dyn Fn(Status) + Sync)) -> Result<Status> {

@@ -21,8 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          rustup default 1.100
       - run: cargo fmt --check
       - run: cargo clippy --locked -p server -p layout --all-targets -- -D warnings
       - run: cargo clippy --locked -p web -p map --target wasm32-unknown-unknown -- -D warnings
@@ -32,8 +32,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.97 --profile minimal
-      - run: cargo +1.97 test --locked -p server
+      - run: rustup toolchain install 1.100 --profile minimal
+      - run: cargo +1.100 test --locked -p server
 
   build:
     needs: test
