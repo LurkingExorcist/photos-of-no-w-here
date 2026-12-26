@@ -66,7 +66,9 @@ pub fn list(paths: &[PathBuf]) -> Result<Vec<Item>> {
     let mut posts = Vec::new();
     for (zip, path) in paths.iter().enumerate() {
         let mut archive = open(path)?;
-        let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        // Names that cannot be decoded are not from Instagram, its paths are plain ASCII.
+        let names: Vec<String> =
+            archive.file_names().filter_map(|name| Some(name.ok()?.into_owned())).collect();
         for name in names {
             let Some(index) = archive.index_for_name(&name) else { continue };
             if is_posts_file(&name) {

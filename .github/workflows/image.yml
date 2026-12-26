@@ -2,6 +2,9 @@ name: Image
 
 on:
   push:
+  # Rebuilds the image from scratch to pick up security updates of its base.
+  schedule:
+    - cron: "20 2 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -46,6 +49,8 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           # Other branches only check that the image builds.
           push: ${{ github.ref == 'refs/heads/master' }}
           tags: |
