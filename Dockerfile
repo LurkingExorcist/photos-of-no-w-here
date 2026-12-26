@@ -1,4 +1,4 @@
-FROM rust:1.97-trixie AS builder
+FROM rust:1.100-trixie AS builder
 RUN rustup target add wasm32-unknown-unknown \
     && curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
     | tar -xz -C /usr/local/bin
