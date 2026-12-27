@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::OwnedMutexGuard;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -59,8 +60,8 @@ pub fn router(config: Config) -> anyhow::Result<Router> {
         let app = app.clone();
         let busy = app.busy.clone().try_lock_owned()?;
         tokio::task::spawn_blocking(move || {
-            let _busy = busy;
-            import::refresh(&app.data, &app.status);
+            let status = import::refresh(&app.data, &app.status);
+            finish(&app, busy, status);
         });
     }
     let owner = Router::new()
@@ -179,15 +180,23 @@ async fn start_import(State(app): State<Shared>) -> Result<Response, Failure> {
     }
     *app.status.lock().unwrap() = Status::Reading { done: 0, total: 0 };
     tokio::spawn(async move {
-        let _busy = busy_guard;
         let worker = app.clone();
         let work = tokio::task::spawn_blocking(move || import::run(&worker.data, &worker.status));
-        if work.await.is_err() {
+        let status = work.await.unwrap_or_else(|_| {
             let message = "Внутренняя ошибка при обработке архива".to_owned();
-            *app.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Failed { message };
-        }
+            Status::Failed { message }
+        });
+        finish(&app, busy_guard, status);
     });
     Ok(StatusCode::ACCEPTED.into_response())
+}
+
+/// Whoever sees the final status can upload the next archive right away, so `busy` is released
+/// while the status is still locked.
+fn finish(app: &App, busy: OwnedMutexGuard<()>, status: Status) {
+    let mut shown = app.status.lock().unwrap_or_else(|e| e.into_inner());
+    drop(busy);
+    *shown = status;
 }
 
 async fn import_status(State(app): State<Shared>) -> Json<Status> {

@@ -89,8 +89,8 @@ impl Store {
         let rows = query.query_map([], |row| {
             let bytes: Vec<u8> = row.get(2)?;
             let mut look: Look = [0.0; _];
-            for (v, b) in look.iter_mut().zip(bytes.chunks_exact(4)) {
-                *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (v, b) in look.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *v = f32::from_le_bytes(*b);
             }
             Ok(Stored { id: row.get(0)?, photo: Photo { look, taken_at: row.get(1)? } })
         })?;
